@@ -4,7 +4,7 @@ import { fetchTransactions } from "@/api/transactions";
 import { Input } from "@/components/ui/Input";
 import { formatCurrency, formatTransactionDate } from "@/lib/format";
 import { useTranslation } from "@/lib/i18n";
-import type { RefundOfSummary, Transaction } from "@/types";
+import type { RefundAllocationInput, RefundOfSummary, Transaction } from "@/types";
 
 const REFUND_OF_INPUT_ID = "refund_of";
 
@@ -21,22 +21,35 @@ export function purchaseLabel(purchase: {
   return `#${purchase.id}`;
 }
 
+export interface RefundAllocationRow extends RefundAllocationInput {
+  summary: RefundOfSummary;
+}
+
 interface RefundOfPickerProps {
-  value: string;
-  onChange: (nextId: string) => void;
-  /** Prefill label when editing a refund that already has nested refund_of. */
-  linkedSummary?: RefundOfSummary | null;
-  /** Open the linked purchase for edit (parent swaps the modal target). */
+  rows: RefundAllocationRow[];
+  onChange: (rows: RefundAllocationRow[]) => void;
+  /** Refund total — used to show unallocated surplus as income. */
+  refundAmount: string;
   onOpenLinked?: (id: number) => void;
   disabled?: boolean;
 }
 
 const SEARCH_DEBOUNCE_MS = 300;
 
+function toSummary(tx: Transaction): RefundOfSummary {
+  return {
+    id: tx.id,
+    description: tx.description,
+    merchant: tx.merchant,
+    date: tx.date,
+    amount: tx.amount,
+  };
+}
+
 export function RefundOfPicker({
-  value,
+  rows,
   onChange,
-  linkedSummary = null,
+  refundAmount,
   onOpenLinked,
   disabled = false,
 }: RefundOfPickerProps) {
@@ -45,71 +58,16 @@ export function RefundOfPicker({
   const [open, setOpen] = useState(false);
   const [results, setResults] = useState<Transaction[]>([]);
   const [loading, setLoading] = useState(false);
-  const [linked, setLinked] = useState<RefundOfSummary | null>(null);
   const requestIdRef = useRef(0);
 
-  // Keep pin in sync with form value + nested summary from the parent row.
-  useEffect(() => {
-    if (!value) {
-      setLinked(null);
-      return;
-    }
-    const id = Number(value);
-    if (linkedSummary && linkedSummary.id === id) {
-      setLinked(linkedSummary);
-      return;
-    }
-    if (linked && linked.id === id) return;
-
-    let cancelled = false;
-    void (async () => {
-      try {
-        const page = await fetchTransactions({
-          search: String(id),
-          type: "expense",
-          page_size: 20,
-        });
-        if (cancelled) return;
-        const match = page.items.find((item) => item.id === id);
-        if (match) {
-          setLinked({
-            id: match.id,
-            description: match.description,
-            merchant: match.merchant,
-            date: match.date,
-            amount: match.amount,
-          });
-        } else {
-          setLinked({
-            id,
-            description: `#${id}`,
-            merchant: null,
-            date: "",
-            amount: "0",
-          });
-        }
-      } catch {
-        if (!cancelled) {
-          setLinked({
-            id,
-            description: `#${id}`,
-            merchant: null,
-            date: "",
-            amount: "0",
-          });
-        }
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-    // linked is intentionally omitted — we only re-fetch when value/summary change.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [value, linkedSummary]);
+  const linkedIds = new Set(rows.map((row) => row.expense_transaction_id));
+  const allocated = rows.reduce((sum, row) => sum + (Number(row.amount) || 0), 0);
+  const refundTotal = Number(refundAmount) || 0;
+  const unallocated = Math.max(0, Math.round((refundTotal - allocated) * 100) / 100);
 
   useEffect(() => {
     const trimmed = query.trim();
-    if (!trimmed || value) {
+    if (!trimmed) {
       setResults([]);
       setLoading(false);
       return;
@@ -120,7 +78,7 @@ export function RefundOfPicker({
       void fetchTransactions({ search: trimmed, type: "expense", page_size: 15 })
         .then((page) => {
           if (requestId !== requestIdRef.current) return;
-          setResults(page.items);
+          setResults(page.items.filter((item) => !linkedIds.has(item.id)));
         })
         .catch(() => {
           if (requestId !== requestIdRef.current) return;
@@ -131,110 +89,135 @@ export function RefundOfPicker({
         });
     }, SEARCH_DEBOUNCE_MS);
     return () => window.clearTimeout(timer);
-  }, [query, value]);
+  }, [query, rows]);
 
-  function selectPurchase(tx: Transaction) {
-    onChange(String(tx.id));
-    setLinked({
-      id: tx.id,
-      description: tx.description,
-      merchant: tx.merchant,
-      date: tx.date,
-      amount: tx.amount,
-    });
+  function addPurchase(tx: Transaction) {
+    const summary = toSummary(tx);
+    const remainingHint = Number(tx.amount) || 0;
+    onChange([
+      ...rows,
+      {
+        expense_transaction_id: tx.id,
+        amount: remainingHint > 0 ? remainingHint.toFixed(2) : "",
+        summary,
+      },
+    ]);
     setQuery("");
     setOpen(false);
     setResults([]);
   }
 
-  function unlink() {
-    onChange("");
-    setLinked(null);
-    setQuery("");
-    requestAnimationFrame(() => {
-      document.getElementById(REFUND_OF_INPUT_ID)?.focus();
-    });
+  function updateAmount(expenseId: number, amount: string) {
+    onChange(rows.map((row) => (row.expense_transaction_id === expenseId ? { ...row, amount } : row)));
   }
 
-  if (value) {
-    const pin = linked ?? {
-      id: Number(value),
-      description: `#${value}`,
-      merchant: null,
-      date: "",
-      amount: "0",
-    };
-    const label = purchaseLabel(pin);
-    return (
-      <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-border bg-surface-1 px-2 py-1.5">
-        <span className="flex max-w-full items-center gap-1 rounded-full bg-surface-2 py-0.5 pl-2 pr-1 text-xs text-text-secondary">
-          <button
-            type="button"
-            disabled={disabled || !onOpenLinked}
-            aria-label={t("transactions.form.openPurchase", { name: label })}
-            onClick={() => onOpenLinked?.(pin.id)}
-            className="max-w-[16rem] truncate text-left text-series-1 hover:underline disabled:cursor-default disabled:text-text-secondary disabled:no-underline sm:max-w-xs"
-          >
-            {label}
-          </button>
-          <button
-            type="button"
-            disabled={disabled}
-            aria-label={t("transactions.form.unlinkPurchase")}
-            onClick={unlink}
-            className="rounded-full p-0.5 text-text-muted hover:bg-surface-1 hover:text-text-primary disabled:opacity-50"
-          >
-            <X size={11} />
-          </button>
-        </span>
-      </div>
-    );
+  function removeRow(expenseId: number) {
+    onChange(rows.filter((row) => row.expense_transaction_id !== expenseId));
   }
 
   return (
-    <div className="relative">
-      <Input
-        id={REFUND_OF_INPUT_ID}
-        disabled={disabled}
-        value={query}
-        placeholder={t("transactions.form.refundOfPlaceholder")}
-        onChange={(event) => {
-          setQuery(event.target.value);
-          setOpen(true);
-        }}
-        onFocus={() => setOpen(true)}
-        onBlur={() => setTimeout(() => setOpen(false), 120)}
-      />
-      {open && query.trim() && (
-        <ul className="absolute z-10 mt-1 max-h-60 w-full overflow-auto rounded-lg border border-border bg-surface-1 shadow-lg">
-          {loading && (
-            <li className="px-3 py-2 text-sm text-text-muted">{t("common.loading")}</li>
-          )}
-          {!loading && results.length === 0 && (
-            <li className="px-3 py-2 text-sm text-text-muted">
-              {t("transactions.form.refundOfNoResults")}
-            </li>
-          )}
-          {!loading &&
-            results.map((tx) => (
-              <li key={tx.id}>
-                <button
-                  type="button"
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => selectPurchase(tx)}
-                  className="flex w-full flex-col gap-0.5 px-3 py-2 text-left hover:bg-surface-2"
-                >
-                  <span className="truncate text-sm text-text-primary">{purchaseLabel(tx)}</span>
-                  <span className="truncate text-xs text-text-muted">
-                    {formatTransactionDate(tx.date, true)} ·{" "}
-                    {formatCurrency(tx.amount, tx.account.currency)}
-                    {tx.account?.name ? ` · ${tx.account.name}` : ""}
+    <div className="space-y-2">
+      {rows.length > 0 && (
+        <ul className="space-y-2">
+          {rows.map((row) => {
+            const label = purchaseLabel(row.summary);
+            return (
+              <li
+                key={row.expense_transaction_id}
+                className="flex flex-col gap-1.5 rounded-lg border border-border bg-surface-1 p-2 sm:flex-row sm:items-center"
+              >
+                <div className="min-w-0 flex-1">
+                  <button
+                    type="button"
+                    disabled={disabled || !onOpenLinked}
+                    onClick={() => onOpenLinked?.(row.expense_transaction_id)}
+                    className="block max-w-full truncate text-left text-sm text-series-1 hover:underline disabled:cursor-default disabled:text-text-primary disabled:no-underline"
+                  >
+                    {label}
+                  </button>
+                  <span className="block truncate text-xs text-text-muted">
+                    {formatTransactionDate(row.summary.date, true)} ·{" "}
+                    {formatCurrency(row.summary.amount)}
                   </span>
-                </button>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <Input
+                    type="number"
+                    min="0.01"
+                    step="0.01"
+                    required
+                    disabled={disabled}
+                    value={row.amount}
+                    onChange={(event) => updateAmount(row.expense_transaction_id, event.target.value)}
+                    className="w-28"
+                    aria-label={t("transactions.form.refundAllocAmount", { name: label })}
+                  />
+                  <button
+                    type="button"
+                    disabled={disabled}
+                    aria-label={t("transactions.form.unlinkPurchase")}
+                    onClick={() => removeRow(row.expense_transaction_id)}
+                    className="rounded-full p-1 text-text-muted hover:bg-surface-2 hover:text-text-primary disabled:opacity-50"
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
               </li>
-            ))}
+            );
+          })}
         </ul>
       )}
+
+      {unallocated > 0 && rows.length > 0 && (
+        <p className="text-xs text-text-secondary">
+          {t("transactions.form.refundUnallocatedIncome", {
+            amount: formatCurrency(unallocated),
+          })}
+        </p>
+      )}
+
+      <div className="relative">
+        <Input
+          id={REFUND_OF_INPUT_ID}
+          disabled={disabled}
+          value={query}
+          placeholder={t("transactions.form.refundOfPlaceholder")}
+          onChange={(event) => {
+            setQuery(event.target.value);
+            setOpen(true);
+          }}
+          onFocus={() => setOpen(true)}
+          onBlur={() => setTimeout(() => setOpen(false), 120)}
+        />
+        {open && query.trim() && (
+          <ul className="absolute z-10 mt-1 max-h-60 w-full overflow-auto rounded-lg border border-border bg-surface-1 shadow-lg">
+            {loading && <li className="px-3 py-2 text-sm text-text-muted">{t("common.loading")}</li>}
+            {!loading && results.length === 0 && (
+              <li className="px-3 py-2 text-sm text-text-muted">
+                {t("transactions.form.refundOfNoResults")}
+              </li>
+            )}
+            {!loading &&
+              results.map((tx) => (
+                <li key={tx.id}>
+                  <button
+                    type="button"
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => addPurchase(tx)}
+                    className="flex w-full flex-col gap-0.5 px-3 py-2 text-left hover:bg-surface-2"
+                  >
+                    <span className="truncate text-sm text-text-primary">{purchaseLabel(tx)}</span>
+                    <span className="truncate text-xs text-text-muted">
+                      {formatTransactionDate(tx.date, true)} ·{" "}
+                      {formatCurrency(tx.amount, tx.account.currency)}
+                      {tx.account?.name ? ` · ${tx.account.name}` : ""}
+                    </span>
+                  </button>
+                </li>
+              ))}
+          </ul>
+        )}
+      </div>
     </div>
   );
 }

@@ -117,6 +117,17 @@ export interface RefundOfSummary {
   amount: string;
 }
 
+export interface RefundAllocation {
+  expense_transaction_id: number;
+  amount: string;
+  expense?: RefundOfSummary | null;
+}
+
+export interface RefundAllocationInput {
+  expense_transaction_id: number;
+  amount: string;
+}
+
 export interface Transaction {
   id: number;
   account_id: number;
@@ -150,6 +161,9 @@ export interface Transaction {
   splits: TransactionSplit[];
   /** Original expense for refunds; null/undefined otherwise. */
   refund_of?: RefundOfSummary | null;
+  refund_allocations?: RefundAllocation[];
+  /** refund.amount − Σ allocations; income in reports when > 0. */
+  refund_unallocated?: string | null;
 }
 
 export interface TransactionPage {
@@ -164,6 +178,7 @@ export interface TransactionInput {
   category_id: number | null;
   transfer_account_id: number | null;
   refund_of_transaction_id?: number | null;
+  refund_allocations?: RefundAllocationInput[] | null;
   type: TransactionType;
   amount: string;
   transfer_amount?: string | null;

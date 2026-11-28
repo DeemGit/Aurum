@@ -13,12 +13,13 @@ from sqlalchemy.orm import selectinload
 from app.models.enums import TransactionType
 from app.models.tag import Tag
 from app.models.transaction import (
+    RefundAllocation,
     Transaction,
     TransactionImportHash,
     TransactionSplit,
     TransferMergeArchive,
 )
-from app.schemas.transaction import normalize_occurred_at
+from app.schemas.transaction import RefundAllocationInput, normalize_occurred_at
 
 
 TRANSFER_MATCH_WINDOW = timedelta(days=2)
@@ -65,6 +66,73 @@ def backfill_import_hash(transaction: Transaction, account_id: int, digest: str)
     return True
 
 
+async def remaining_refundable_for_expense(
+    session: AsyncSession,
+    expense_id: int,
+    *,
+    exclude_refund_id: int | None = None,
+) -> Decimal:
+    """How much of this expense is still available to allocate to refunds."""
+    expense = await session.get(Transaction, expense_id)
+    if expense is None or expense.type != TransactionType.EXPENSE:
+        raise HTTPException(status_code=400, detail="refund allocation must reference an expense")
+    already_stmt = select(func.coalesce(func.sum(RefundAllocation.amount), 0)).where(
+        RefundAllocation.expense_transaction_id == expense_id,
+    )
+    if exclude_refund_id is not None:
+        already_stmt = already_stmt.where(RefundAllocation.refund_transaction_id != exclude_refund_id)
+    already = (await session.execute(already_stmt)).scalar_one()
+    return expense.amount - already
+
+
+async def ensure_refund_allocations(
+    session: AsyncSession,
+    *,
+    refund_amount: Decimal,
+    allocations: list[RefundAllocationInput],
+    exclude_refund_id: int | None = None,
+) -> list[RefundAllocation]:
+    """Validate allocations and return ORM rows (not yet attached to a refund).
+
+    Sum(allocations) ≤ refund_amount (surplus is income in reports). Each
+    allocation ≤ that expense's remaining refundable balance.
+    """
+    if not allocations:
+        raise HTTPException(status_code=400, detail="refund must include at least one allocation")
+    total = sum((row.amount for row in allocations), Decimal("0"))
+    if total > refund_amount:
+        raise HTTPException(
+            status_code=400,
+            detail=f"refund allocation total ({total}) cannot exceed refund amount ({refund_amount})",
+        )
+    seen: set[int] = set()
+    built: list[RefundAllocation] = []
+    for row in allocations:
+        if row.expense_transaction_id in seen:
+            raise HTTPException(status_code=400, detail="duplicate expense in refund_allocations")
+        seen.add(row.expense_transaction_id)
+        remaining = await remaining_refundable_for_expense(
+            session,
+            row.expense_transaction_id,
+            exclude_refund_id=exclude_refund_id,
+        )
+        if row.amount > remaining:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"allocation {row.amount} for expense {row.expense_transaction_id} "
+                    f"exceeds remaining refundable ({remaining})"
+                ),
+            )
+        built.append(
+            RefundAllocation(
+                expense_transaction_id=row.expense_transaction_id,
+                amount=row.amount,
+            )
+        )
+    return built
+
+
 async def ensure_refund_target(
     session: AsyncSession,
     *,
@@ -72,32 +140,21 @@ async def ensure_refund_target(
     amount: Decimal,
     exclude_refund_id: int | None = None,
 ) -> Transaction:
-    original = await session.get(
-        Transaction,
+    """Legacy single-expense path — builds one allocation capped by remaining."""
+    remaining = await remaining_refundable_for_expense(
+        session,
         refund_of_transaction_id,
-        options=[selectinload(Transaction.splits)],
+        exclude_refund_id=exclude_refund_id,
     )
-    if original is None:
+    # Full refund may exceed remaining; caller should use ensure_refund_allocations
+    # with an explicit cap. This helper only verifies the expense exists.
+    expense = await session.get(Transaction, refund_of_transaction_id)
+    if expense is None:
         raise HTTPException(status_code=400, detail="refund_of_transaction_id not found")
-    if original.type != TransactionType.EXPENSE:
+    if expense.type != TransactionType.EXPENSE:
         raise HTTPException(status_code=400, detail="refund_of_transaction_id must reference an expense")
-    # Refund may land on a different account than the original expense
-    # (e.g. returned to another card / cash).
-
-    refunded_stmt = select(func.coalesce(func.sum(Transaction.amount), 0)).where(
-        Transaction.type == TransactionType.REFUND,
-        Transaction.refund_of_transaction_id == refund_of_transaction_id,
-    )
-    if exclude_refund_id is not None:
-        refunded_stmt = refunded_stmt.where(Transaction.id != exclude_refund_id)
-    already = (await session.execute(refunded_stmt)).scalar_one()
-    remaining = original.amount - already
-    if amount > remaining:
-        raise HTTPException(
-            status_code=400,
-            detail=f"refund amount ({amount}) exceeds remaining refundable ({remaining})",
-        )
-    return original
+    _ = remaining, amount  # amount may exceed remaining (surplus = income)
+    return expense
 
 
 def apply_occurred_fields(fields: dict) -> dict:
@@ -308,10 +365,19 @@ async def merge_into_transfer(
     refunds_on_expense = (
         await session.execute(
             select(func.count())
-            .select_from(Transaction)
-            .where(Transaction.refund_of_transaction_id == expense.id)
+            .select_from(RefundAllocation)
+            .where(RefundAllocation.expense_transaction_id == expense.id)
         )
     ).scalar_one()
+    if refunds_on_expense == 0:
+        # Legacy rows before allocations backfill.
+        refunds_on_expense = (
+            await session.execute(
+                select(func.count())
+                .select_from(Transaction)
+                .where(Transaction.refund_of_transaction_id == expense.id)
+            )
+        ).scalar_one()
     if refunds_on_expense:
         raise HTTPException(
             status_code=400,

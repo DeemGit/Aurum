@@ -4,7 +4,7 @@ import { Copy, Plus, Wand2, X } from "lucide-react";
 import { Dialog } from "@/components/ui/Dialog";
 import { Button } from "@/components/ui/Button";
 import { Input, Label, Select } from "@/components/ui/Input";
-import { RefundOfPicker } from "@/components/transactions/RefundOfPicker";
+import { RefundOfPicker, type RefundAllocationRow } from "@/components/transactions/RefundOfPicker";
 import { TagInput } from "@/components/transactions/TagInput";
 import { useAccounts } from "@/hooks/useAccounts";
 import { useCategories } from "@/hooks/useCategories";
@@ -150,6 +150,7 @@ export function TransactionFormModal({
   const [tags, setTags] = useState<Tag[]>([]);
   const [splitMode, setSplitMode] = useState(false);
   const [splitRows, setSplitRows] = useState<SplitRowState[]>([emptySplitRow(), emptySplitRow()]);
+  const [refundAllocations, setRefundAllocations] = useState<RefundAllocationRow[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [previewCandidate, setPreviewCandidate] = useState<MergeCandidate | null>(null);
   const [cashbackAmountTouched, setCashbackAmountTouched] = useState(false);
@@ -245,9 +246,7 @@ export function TransactionFormModal({
             ? String(transaction.category_id)
             : "",
         transfer_account_id: transaction.transfer_account_id ? String(transaction.transfer_account_id) : "",
-        refund_of_transaction_id: transaction.refund_of_transaction_id
-          ? String(transaction.refund_of_transaction_id)
-          : "",
+        refund_of_transaction_id: "",
         amount: transaction.amount,
         transfer_amount: transaction.transfer_amount ?? "",
         exchange_rate: transaction.exchange_rate ?? "",
@@ -272,6 +271,30 @@ export function TransactionFormModal({
             }))
           : [emptySplitRow(), emptySplitRow()]
       );
+      const existingAllocs = transaction.refund_allocations ?? [];
+      setRefundAllocations(
+        existingAllocs.length > 0
+          ? existingAllocs.map((alloc) => ({
+              expense_transaction_id: alloc.expense_transaction_id,
+              amount: alloc.amount,
+              summary: alloc.expense ?? {
+                id: alloc.expense_transaction_id,
+                description: `#${alloc.expense_transaction_id}`,
+                merchant: null,
+                date: "",
+                amount: "0",
+              },
+            }))
+          : transaction.refund_of
+            ? [
+                {
+                  expense_transaction_id: transaction.refund_of.id,
+                  amount: transaction.amount,
+                  summary: transaction.refund_of,
+                },
+              ]
+            : []
+      );
       // Keep stored cashback until the user changes the cashback category.
       setCashbackAmountTouched(true);
       setHydratedKey(transaction.id);
@@ -292,6 +315,7 @@ export function TransactionFormModal({
       setTags([]);
       setSplitMode(false);
       setSplitRows([emptySplitRow(), emptySplitRow()]);
+      setRefundAllocations([]);
       setCashbackAmountTouched(false);
       setHydratedKey("new");
     }
@@ -457,9 +481,20 @@ export function TransactionFormModal({
       setError(t("transactions.form.errorSameAccount"));
       return;
     }
-    if (form.type === "refund" && !form.refund_of_transaction_id) {
+    if (form.type === "refund" && refundAllocations.length === 0) {
       setError(t("transactions.form.errorRefundOf"));
       return;
+    }
+    if (form.type === "refund") {
+      const allocCents = refundAllocations.reduce((sum, row) => sum + toCents(row.amount), 0);
+      if (refundAllocations.some((row) => !row.amount || Number(row.amount) <= 0)) {
+        setError(t("transactions.form.errorRefundOf"));
+        return;
+      }
+      if (allocCents > toCents(form.amount)) {
+        setError(t("transactions.form.errorRefundAllocSum"));
+        return;
+      }
     }
 
     // Undefined -> leave the transaction's existing splits untouched on
@@ -506,7 +541,17 @@ export function TransactionFormModal({
             ? Number(form.category_id)
             : null,
       transfer_account_id: form.type === "transfer" ? Number(form.transfer_account_id) : null,
-      refund_of_transaction_id: form.type === "refund" ? Number(form.refund_of_transaction_id) : null,
+      refund_of_transaction_id:
+        form.type === "refund" && refundAllocations[0]
+          ? refundAllocations[0].expense_transaction_id
+          : null,
+      refund_allocations:
+        form.type === "refund"
+          ? refundAllocations.map((row) => ({
+              expense_transaction_id: row.expense_transaction_id,
+              amount: row.amount,
+            }))
+          : null,
       amount: form.amount,
       transfer_amount: form.type === "transfer" && form.transfer_amount ? form.transfer_amount : null,
       exchange_rate: form.type === "transfer" && form.exchange_rate ? form.exchange_rate : null,
@@ -803,9 +848,9 @@ export function TransactionFormModal({
           <div>
             <Label htmlFor="refund_of">{t("transactions.form.refundOfLabel")}</Label>
             <RefundOfPicker
-              value={form.refund_of_transaction_id}
-              linkedSummary={transaction?.refund_of ?? null}
-              onChange={(id) => setForm((prev) => ({ ...prev, refund_of_transaction_id: id }))}
+              rows={refundAllocations}
+              refundAmount={form.amount}
+              onChange={setRefundAllocations}
               onOpenLinked={onOpenTransaction}
             />
           </div>

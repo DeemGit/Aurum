@@ -11,6 +11,7 @@ from app.models.tag import Tag
 from app.models.todo import TodoItem
 from app.models.transaction import (
     ImportLog,
+    RefundAllocation,
     Transaction,
     TransactionImportHash,
     TransactionSplit,
@@ -37,6 +38,7 @@ __all__ = [
     "RecurringTransaction",
     "Tag",
     "TodoItem",
+    "RefundAllocation",
     "Transaction",
     "TransactionImportHash",
     "TransactionSplit",

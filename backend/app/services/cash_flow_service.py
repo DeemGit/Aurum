@@ -2,8 +2,10 @@
 Dashboard (locked to one month) nor Reports (one category at a time, or a
 category ranking) answers on its own. Transfers between the user's own
 accounts are excluded from both totals, same as the Dashboard breakdown.
-Refunds are not income/expense; cash returned is tracked as refunds_received
-in the refund's own month.
+
+Refunds: allocated portion → refunds_received (refund.date month);
+unallocated surplus → income (same month). Spent attribution to purchase
+months is handled on the dashboard, not here.
 """
 from collections import defaultdict
 from datetime import date as date_
@@ -11,6 +13,7 @@ from decimal import Decimal
 
 from sqlalchemy import extract, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.models.enums import TransactionType
 from app.models.transaction import Transaction
@@ -56,7 +59,7 @@ async def get_cash_flow(
             func.sum(Transaction.amount).label("amount"),
         )
         .where(
-            Transaction.type.in_((TransactionType.INCOME, TransactionType.EXPENSE, TransactionType.REFUND)),
+            Transaction.type.in_((TransactionType.INCOME, TransactionType.EXPENSE)),
             Transaction.date >= effective_start,
             Transaction.date <= effective_end,
         )
@@ -64,17 +67,39 @@ async def get_cash_flow(
     )
     rows = (await session.execute(rows_stmt)).all()
 
-    by_month: dict[tuple[int, int], dict[TransactionType, Decimal]] = defaultdict(dict)
+    by_month: dict[tuple[int, int], dict[str, Decimal]] = defaultdict(dict)
     for year, month, tx_type, amount in rows:
-        by_month[(int(year), int(month))][tx_type] = amount
+        key = (int(year), int(month))
+        if tx_type == TransactionType.INCOME:
+            by_month[key]["income"] = amount
+        else:
+            by_month[key]["expense"] = amount
+
+    refund_stmt = (
+        select(Transaction)
+        .options(selectinload(Transaction.refund_allocations))
+        .where(
+            Transaction.type == TransactionType.REFUND,
+            Transaction.date >= effective_start,
+            Transaction.date <= effective_end,
+        )
+    )
+    for refund in (await session.execute(refund_stmt)).scalars().all():
+        key = (refund.date.year, refund.date.month)
+        allocated = sum((a.amount for a in refund.refund_allocations), Decimal("0"))
+        surplus = refund.amount - allocated
+        if allocated:
+            by_month[key]["refunds"] = by_month[key].get("refunds", Decimal("0")) + allocated
+        if surplus > 0:
+            by_month[key]["income"] = by_month[key].get("income", Decimal("0")) + surplus
 
     points: list[CashFlowPoint] = []
     year, month = effective_start.year, effective_start.month
     while (year, month) <= (effective_end.year, effective_end.month):
         totals = by_month.get((year, month), {})
-        income = totals.get(TransactionType.INCOME, Decimal("0"))
-        expense = totals.get(TransactionType.EXPENSE, Decimal("0"))
-        refunds_received = totals.get(TransactionType.REFUND, Decimal("0"))
+        income = totals.get("income", Decimal("0"))
+        expense = totals.get("expense", Decimal("0"))
+        refunds_received = totals.get("refunds", Decimal("0"))
         points.append(
             CashFlowPoint(
                 year=year,

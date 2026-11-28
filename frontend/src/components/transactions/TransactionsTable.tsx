@@ -242,13 +242,37 @@ export function TransactionsTable({
                     </span>
                   </span>
                 </SelectHitArea>
-                {tx.type === "refund" && tx.refund_of && onOpenTransaction && (
+                {tx.type === "refund" && onOpenTransaction && (tx.refund_allocations?.length || tx.refund_of) && (
                   <button
                     type="button"
                     className="ml-12 max-w-full truncate text-left text-xs text-series-1 hover:underline"
-                    onClick={() => onOpenTransaction(tx.refund_of!.id)}
+                    onClick={() => {
+                      const first =
+                        tx.refund_allocations?.[0]?.expense ??
+                        tx.refund_allocations?.[0]?.expense_transaction_id ??
+                        tx.refund_of;
+                      const id =
+                        typeof first === "number"
+                          ? first
+                          : first && "id" in first
+                            ? first.id
+                            : tx.refund_of?.id;
+                      if (id != null) onOpenTransaction(id);
+                    }}
                   >
-                    {t("transactions.refundOfLink", { name: purchaseLabel(tx.refund_of) })}
+                    {(() => {
+                      const allocs = tx.refund_allocations ?? [];
+                      const firstSummary =
+                        allocs[0]?.expense ?? tx.refund_of ?? { id: allocs[0]?.expense_transaction_id ?? 0 };
+                      const name = purchaseLabel(firstSummary);
+                      if (allocs.length > 1) {
+                        return t("transactions.refundOfLinkMany", {
+                          name,
+                          count: allocs.length - 1,
+                        });
+                      }
+                      return t("transactions.refundOfLink", { name });
+                    })()}
                   </button>
                 )}
               </span>

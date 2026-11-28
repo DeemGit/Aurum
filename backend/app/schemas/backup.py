@@ -121,6 +121,15 @@ class TransactionSplitBackup(BaseModel):
     note: str | None
 
 
+class RefundAllocationBackup(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    refund_transaction_id: int
+    expense_transaction_id: int
+    amount: Decimal
+
+
 class AssetBackup(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -298,6 +307,8 @@ class BackupPayload(BaseModel):
     # Defaulted so a backup exported before transaction splitting existed
     # still imports cleanly under the same format version.
     transaction_splits: list[TransactionSplitBackup] = Field(default_factory=list)
+    # Defaulted so a backup exported before multi-expense refunds existed still imports.
+    refund_allocations: list[RefundAllocationBackup] = Field(default_factory=list)
     assets: list[AssetBackup]
     asset_valuations: list[AssetValuationBackup]
     # Defaulted so a backup exported before crypto holdings/portfolios

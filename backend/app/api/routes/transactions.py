@@ -15,13 +15,20 @@ from app.models.cashback import CashbackCategory
 from app.models.category import Category
 from app.models.enums import CategoryKind, TransactionType
 from app.models.tag import Tag
-from app.models.transaction import ImportLog, Transaction, TransactionImportHash, TransactionSplit
+from app.models.transaction import (
+    ImportLog,
+    RefundAllocation,
+    Transaction,
+    TransactionImportHash,
+    TransactionSplit,
+)
 from app.schemas.transaction import (
     AlfaHtmlConvertRequest,
     AlfaHtmlConvertResult,
     GpbHtmlConvertRequest,
     GpbHtmlConvertResult,
     ImportHashAttach,
+    RefundAllocationInput,
     TransactionBulkCreate,
     TransactionBulkCreateResult,
     TransactionCreate,
@@ -51,9 +58,11 @@ from app.services.transaction_domain import (
     attach_import_hash,
     backfill_import_hash,
     delete_transaction_with_merge_restore,
+    ensure_refund_allocations,
     ensure_refund_target,
     find_transfer_match_candidates,
     merge_into_transfer,
+    remaining_refundable_for_expense,
 )
 
 router = APIRouter(prefix="/transactions", tags=["transactions"])
@@ -69,6 +78,7 @@ _EAGER = (
     selectinload(Transaction.merge_archive),
     # Original expense for refund rows — list/form show its name as a link.
     selectinload(Transaction.refund_of),
+    selectinload(Transaction.refund_allocations).selectinload(RefundAllocation.expense),
 )
 
 
@@ -109,6 +119,40 @@ async def _ensure_category_matches_type(
             detail=f"Category '{category.name}' is a {category.kind.value} category and cannot be used for a {transaction_type.value} transaction",
         )
     return category
+
+
+async def _resolve_refund_allocation_inputs(
+    session: AsyncSession,
+    *,
+    refund_amount: Decimal,
+    allocations: list[RefundAllocationInput] | None,
+    refund_of_transaction_id: int | None,
+    exclude_refund_id: int | None = None,
+) -> list[RefundAllocationInput]:
+    """Prefer explicit allocations; else synthesize one from refund_of FK."""
+    if allocations:
+        return allocations
+    if refund_of_transaction_id is None:
+        raise HTTPException(status_code=400, detail="refund must link at least one expense")
+    await ensure_refund_target(
+        session,
+        refund_of_transaction_id=refund_of_transaction_id,
+        amount=refund_amount,
+        exclude_refund_id=exclude_refund_id,
+    )
+    remaining = await remaining_refundable_for_expense(
+        session,
+        refund_of_transaction_id,
+        exclude_refund_id=exclude_refund_id,
+    )
+    # Cap by remaining; surplus of refund.amount stays unallocated (income).
+    linked = min(refund_amount, remaining) if remaining > 0 else Decimal("0")
+    if linked <= 0:
+        raise HTTPException(
+            status_code=400,
+            detail="expense has no remaining refundable amount to allocate",
+        )
+    return [RefundAllocationInput(expense_transaction_id=refund_of_transaction_id, amount=linked)]
 
 
 async def _build_splits(
@@ -475,11 +519,18 @@ async def merge_transfer(
 @router.post("", response_model=TransactionRead, status_code=201)
 async def create_transaction(payload: TransactionCreate, session: AsyncSession = Depends(get_session)) -> Transaction:
     await _ensure_category_matches_type(session, payload.category_id, payload.type)
+    refund_rows: list[RefundAllocation] = []
     if payload.type == TransactionType.REFUND:
-        await ensure_refund_target(
+        alloc_inputs = await _resolve_refund_allocation_inputs(
             session,
-            refund_of_transaction_id=payload.refund_of_transaction_id,  # type: ignore[arg-type]
-            amount=payload.amount,
+            refund_amount=payload.amount,
+            allocations=payload.refund_allocations,
+            refund_of_transaction_id=payload.refund_of_transaction_id,
+        )
+        refund_rows = await ensure_refund_allocations(
+            session,
+            refund_amount=payload.amount,
+            allocations=alloc_inputs,
         )
     if payload.type in (TransactionType.EXPENSE, TransactionType.REFUND):
         await ensure_cashback_category_for_account(
@@ -487,7 +538,7 @@ async def create_transaction(payload: TransactionCreate, session: AsyncSession =
             cashback_category_id=payload.cashback_category_id,
             account_id=payload.account_id,
         )
-    fields = payload.model_dump(exclude={"tag_ids", "splits"})
+    fields = payload.model_dump(exclude={"tag_ids", "splits", "refund_allocations"})
     digest = fields.pop("import_hash", None)
     if payload.type == TransactionType.EXPENSE:
         fields["cashback_amount"] = await resolve_expense_cashback_amount(
@@ -499,11 +550,16 @@ async def create_transaction(payload: TransactionCreate, session: AsyncSession =
             explicit_amount=payload.cashback_amount,
             amount_provided=payload.cashback_amount is not None,
         )
+    if refund_rows:
+        # Keep legacy FK in sync with the first linked purchase.
+        fields["refund_of_transaction_id"] = refund_rows[0].expense_transaction_id
     transaction = Transaction(**fields)
     attach_import_hash(transaction, payload.account_id, digest)
     transaction.tags = await _resolve_tags(session, payload.tag_ids)
     if payload.splits:
         transaction.splits = await _build_splits(session, payload.splits, payload.type)
+    if refund_rows:
+        transaction.refund_allocations = refund_rows
     session.add(transaction)
     try:
         await session.commit()
@@ -551,13 +607,21 @@ async def bulk_create_transactions(
     the account are skipped instead of aborting. Rows that match an older
     transaction by date/amount/description (any type) without that hash yet
     get the fingerprint backfilled instead of a duplicate insert."""
-    for item in payload.items:
+    # Pre-validate refund allocations (same rules as single create).
+    bulk_refund_allocs: dict[int, list[RefundAllocationInput]] = {}
+    for index, item in enumerate(payload.items):
         await _ensure_category_matches_type(session, item.category_id, item.type)
         if item.type == TransactionType.REFUND:
-            await ensure_refund_target(
+            bulk_refund_allocs[index] = await _resolve_refund_allocation_inputs(
                 session,
-                refund_of_transaction_id=item.refund_of_transaction_id,  # type: ignore[arg-type]
-                amount=item.amount,
+                refund_amount=item.amount,
+                allocations=item.refund_allocations,
+                refund_of_transaction_id=item.refund_of_transaction_id,
+            )
+            await ensure_refund_allocations(
+                session,
+                refund_amount=item.amount,
+                allocations=bulk_refund_allocs[index],
             )
         if item.type in (TransactionType.EXPENSE, TransactionType.REFUND):
             await ensure_cashback_category_for_account(
@@ -586,7 +650,7 @@ async def bulk_create_transactions(
     skipped = 0
     hashes_backfilled = 0
     seen_in_batch: set[tuple[int, str]] = set()
-    for item in payload.items:
+    for index, item in enumerate(payload.items):
         if item.import_hash:
             key = (item.account_id, item.import_hash)
             if key in existing_hashes or key in seen_in_batch:
@@ -623,7 +687,7 @@ async def bulk_create_transactions(
                 skipped += 1
                 continue
 
-        fields = item.model_dump(exclude={"tag_ids", "splits"})
+        fields = item.model_dump(exclude={"tag_ids", "splits", "refund_allocations"})
         digest = fields.pop("import_hash", None)
         if item.type == TransactionType.EXPENSE:
             fields["cashback_amount"] = await resolve_expense_cashback_amount(
@@ -635,11 +699,22 @@ async def bulk_create_transactions(
                 explicit_amount=item.cashback_amount,
                 amount_provided=item.cashback_amount is not None,
             )
+        refund_rows: list[RefundAllocation] = []
+        if item.type == TransactionType.REFUND:
+            alloc_inputs = bulk_refund_allocs[index]
+            refund_rows = await ensure_refund_allocations(
+                session,
+                refund_amount=item.amount,
+                allocations=alloc_inputs,
+            )
+            fields["refund_of_transaction_id"] = refund_rows[0].expense_transaction_id
         transaction = Transaction(**fields)
         attach_import_hash(transaction, item.account_id, digest)
         transaction.tags = await _resolve_tags(session, item.tag_ids)
         if item.splits:
             transaction.splits = await _build_splits(session, item.splits, item.type)
+        if refund_rows:
+            transaction.refund_allocations = refund_rows
         transactions.append(transaction)
 
     if transactions or hashes_backfilled:
@@ -680,11 +755,17 @@ async def update_transaction(
     transaction = await session.get(
         Transaction,
         transaction_id,
-        options=[selectinload(Transaction.tags), selectinload(Transaction.splits)],
+        options=[
+            selectinload(Transaction.tags),
+            selectinload(Transaction.splits),
+            selectinload(Transaction.refund_allocations),
+        ],
     )
     if transaction is None:
         raise HTTPException(status_code=404, detail="Transaction not found")
-    updates = payload.model_dump(exclude_unset=True, exclude={"tag_ids", "splits"})
+    updates = payload.model_dump(
+        exclude_unset=True, exclude={"tag_ids", "splits", "refund_allocations"}
+    )
     # Checks run against the row as it would look after the patch, not just
     # the fields sent: switching type alone can invalidate fields left
     # untouched.
@@ -721,11 +802,19 @@ async def update_transaction(
     )
     if violation:
         raise HTTPException(status_code=400, detail=violation)
+    existing_alloc_count = len(transaction.refund_allocations)
+    patch_alloc_count = (
+        len(payload.refund_allocations)
+        if payload.refund_allocations is not None
+        else existing_alloc_count
+    )
     refund_violation = refund_rule_violation(
         type=effective_type,
         refund_of_transaction_id=effective_refund_of,
         category_id=effective_category_id,
         transfer_account_id=effective_transfer_account_id,
+        require_link=True,
+        allocation_count=patch_alloc_count if effective_type == TransactionType.REFUND else 0,
     )
     if refund_violation:
         raise HTTPException(status_code=400, detail=refund_violation)
@@ -797,13 +886,32 @@ async def update_transaction(
     if cashback_violation:
         raise HTTPException(status_code=400, detail=cashback_violation)
 
+    new_refund_rows: list[RefundAllocation] | None = None
     if effective_type == TransactionType.REFUND:
-        await ensure_refund_target(
-            session,
-            refund_of_transaction_id=effective_refund_of,  # type: ignore[arg-type]
-            amount=effective_amount,
-            exclude_refund_id=transaction_id,
-        )
+        if payload.refund_allocations is not None or "refund_of_transaction_id" in updates or "amount" in updates:
+            alloc_inputs = await _resolve_refund_allocation_inputs(
+                session,
+                refund_amount=effective_amount,
+                allocations=payload.refund_allocations
+                if payload.refund_allocations is not None
+                else [
+                    RefundAllocationInput(
+                        expense_transaction_id=row.expense_transaction_id,
+                        amount=row.amount,
+                    )
+                    for row in transaction.refund_allocations
+                ]
+                or None,
+                refund_of_transaction_id=effective_refund_of,
+                exclude_refund_id=transaction_id,
+            )
+            new_refund_rows = await ensure_refund_allocations(
+                session,
+                refund_amount=effective_amount,
+                allocations=alloc_inputs,
+                exclude_refund_id=transaction_id,
+            )
+            updates["refund_of_transaction_id"] = new_refund_rows[0].expense_transaction_id
 
     if payload.splits is not None:
         split_count = len(payload.splits)
@@ -834,6 +942,12 @@ async def update_transaction(
         transaction.tags = await _resolve_tags(session, payload.tag_ids)
     if payload.splits is not None:
         transaction.splits = await _build_splits(session, payload.splits, effective_type)
+    if effective_type != TransactionType.REFUND:
+        transaction.refund_allocations = []
+        if "refund_of_transaction_id" not in updates:
+            transaction.refund_of_transaction_id = None
+    elif new_refund_rows is not None:
+        transaction.refund_allocations = new_refund_rows
     await session.commit()
     return await _load_transaction(session, transaction_id)
 

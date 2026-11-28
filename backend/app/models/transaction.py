@@ -75,6 +75,13 @@ class Transaction(Base, TimestampMixin):
     refund_of: Mapped["Transaction | None"] = relationship(
         remote_side=[id], foreign_keys=[refund_of_transaction_id]
     )
+    # How this refund's amount is split across one or more original expenses.
+    refund_allocations: Mapped[list["RefundAllocation"]] = relationship(
+        back_populates="refund",
+        cascade="all, delete-orphan",
+        foreign_keys="RefundAllocation.refund_transaction_id",
+        order_by="RefundAllocation.id",
+    )
     cashback_category: Mapped["CashbackCategory | None"] = relationship()
     tags: Mapped[list["Tag"]] = relationship(secondary=transaction_tags, back_populates="transactions")
     splits: Mapped[list["TransactionSplit"]] = relationship(
@@ -92,6 +99,14 @@ class Transaction(Base, TimestampMixin):
     def has_merge_archive(self) -> bool:
         """True when this transfer was produced by merge and legs can be restored."""
         return self.merge_archive is not None
+
+    @property
+    def refund_unallocated(self) -> Decimal | None:
+        """Refund amount not tied to purchases — reports treat this as income."""
+        if self.type != TransactionType.REFUND:
+            return None
+        allocated = sum((row.amount for row in self.refund_allocations), Decimal("0"))
+        return self.amount - allocated
 
 
 class TransferMergeArchive(Base):
@@ -177,3 +192,36 @@ class TransactionSplit(Base):
 
     transaction: Mapped["Transaction"] = relationship(back_populates="splits")
     category: Mapped["Category | None"] = relationship()
+
+
+class RefundAllocation(Base):
+    """One expense's slice of a refund — a refund may cover several purchases.
+
+    Sum of allocations for a refund must be ≤ refund.amount (surplus counts as
+    income in reports). Each allocation must be ≤ that expense's remaining
+    refundable balance.
+    """
+
+    __tablename__ = "refund_allocations"
+    __table_args__ = (
+        UniqueConstraint(
+            "refund_transaction_id",
+            "expense_transaction_id",
+            name="uq_refund_allocations_refund_expense",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    refund_transaction_id: Mapped[int] = mapped_column(
+        ForeignKey("transactions.id", ondelete="CASCADE"), nullable=False
+    )
+    expense_transaction_id: Mapped[int] = mapped_column(
+        ForeignKey("transactions.id", ondelete="CASCADE"), nullable=False
+    )
+    amount: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
+
+    refund: Mapped["Transaction"] = relationship(
+        back_populates="refund_allocations",
+        foreign_keys=[refund_transaction_id],
+    )
+    expense: Mapped["Transaction"] = relationship(foreign_keys=[expense_transaction_id])

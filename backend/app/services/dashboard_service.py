@@ -11,6 +11,7 @@ from app.models.tag import Tag
 from app.models.transaction import Transaction
 from app.schemas.dashboard import CategoryBreakdownChildItem, CategoryBreakdownItem, DashboardSummary
 from app.services.category_rollup import rollup_spending_by_top_level_category
+from app.services.money_effects import allocated_refunds_for_expense_month, refund_surplus_by_refund_date
 from app.services.settings_service import list_dashboard_excluded_tag_ids
 from app.services.todo_service import sum_planned_amounts
 
@@ -48,27 +49,26 @@ async def get_dashboard_summary(session: AsyncSession, year: int, month: int) ->
     raw_spent = totals.get(TransactionType.EXPENSE, Decimal("0"))
     transferred_out = totals.get(TransactionType.TRANSFER, Decimal("0"))
 
-    # Refunds attribute back to the purchase month: reduce spent by refunds
-    # whose original expense falls in this month (not by refund.date).
-    # Only non-excluded expenses and non-excluded refunds participate — a
-    # tagged refund must not shrink spent for an expense already omitted.
-    expense_ids_stmt = select(Transaction.id).where(
-        Transaction.type == TransactionType.EXPENSE,
-        Transaction.date >= start,
-        Transaction.date <= end,
+    # Allocated refund slices attribute back to the purchase month.
+    # Unallocated surplus of refunds dated this month counts as income.
+    attributed_refunds = await allocated_refunds_for_expense_month(
+        session,
+        start=start,
+        end=end,
+        exclude_tag_ids=excluded_tag_ids or None,
     )
-    if excluded_tag_ids:
-        expense_ids_stmt = expense_ids_stmt.where(_without_excluded_tags(excluded_tag_ids))
-    refund_attr_stmt = select(func.coalesce(func.sum(Transaction.amount), 0)).where(
-        Transaction.type == TransactionType.REFUND,
-        Transaction.refund_of_transaction_id.in_(expense_ids_stmt),
-    )
-    if excluded_tag_ids:
-        refund_attr_stmt = refund_attr_stmt.where(_without_excluded_tags(excluded_tag_ids))
-    attributed_refunds = (await session.execute(refund_attr_stmt)).scalar_one()
     spent = raw_spent - attributed_refunds
     if spent < 0:
         spent = Decimal("0")
+
+    surplus_by_month = await refund_surplus_by_refund_date(
+        session,
+        start=start,
+        end=end,
+        exclude_tag_ids=excluded_tag_ids or None,
+    )
+    refund_surplus_income = surplus_by_month.get((year, month), Decimal("0"))
+    real_income = real_income + refund_surplus_income
 
     # A subcategory's spending rolls up into its parent's slice, and a split
     # transaction's category_id=NULL means its category lives on its split

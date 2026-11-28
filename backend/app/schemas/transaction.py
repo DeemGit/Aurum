@@ -46,16 +46,20 @@ def refund_rule_violation(
     refund_of_transaction_id: int | None,
     category_id: int | None,
     transfer_account_id: int | None,
+    require_link: bool = True,
+    allocation_count: int = 0,
 ) -> str | None:
     if type == TransactionType.REFUND:
-        if not refund_of_transaction_id:
-            return "refund_of_transaction_id is required for refund transactions"
+        if require_link and allocation_count == 0 and not refund_of_transaction_id:
+            return "refund must link at least one expense (refund_allocations or refund_of_transaction_id)"
         if category_id:
             return "category_id is not valid for refund transactions"
         if transfer_account_id:
             return "transfer_account_id is not valid for refund transactions"
     elif refund_of_transaction_id:
         return "refund_of_transaction_id is only valid for refund transactions"
+    elif allocation_count > 0:
+        return "refund_allocations are only valid for refund transactions"
     return None
 
 
@@ -239,11 +243,14 @@ class TransactionBase(BaseModel):
         )
         if violation:
             raise ValueError(violation)
+        # Link requirement (allocations / refund_of) is enforced on Create/Update
+        # once refund_allocations is known — here only type-field shape.
         refund_violation = refund_rule_violation(
             type=self.type,
             refund_of_transaction_id=self.refund_of_transaction_id,
             category_id=self.category_id,
             transfer_account_id=self.transfer_account_id,
+            require_link=False,
         )
         if refund_violation:
             raise ValueError(refund_violation)
@@ -280,6 +287,11 @@ class TransactionSplitInput(BaseModel):
     note: str | None = Field(default=None, max_length=200)
 
 
+class RefundAllocationInput(BaseModel):
+    expense_transaction_id: int
+    amount: Decimal = Field(gt=0, max_digits=14, decimal_places=2)
+
+
 class TransactionCreate(TransactionBase):
     tag_ids: list[int] = Field(default_factory=list)
     # None/omitted -> a normal single-category transaction, unchanged from
@@ -288,6 +300,10 @@ class TransactionCreate(TransactionBase):
     # split_rule_violation). A single entry isn't accepted: that's just
     # category_id with extra steps.
     splits: list[TransactionSplitInput] | None = None
+    # How a refund's amount is split across original expenses. Preferred over
+    # refund_of_transaction_id alone; if omitted but refund_of is set, the
+    # route synthesizes one allocation.
+    refund_allocations: list[RefundAllocationInput] | None = None
 
     @model_validator(mode="after")
     def _validate_splits(self) -> "TransactionCreate":
@@ -301,6 +317,26 @@ class TransactionCreate(TransactionBase):
         )
         if violation:
             raise ValueError(violation)
+        allocs = self.refund_allocations or []
+        refund_violation = refund_rule_violation(
+            type=self.type,
+            refund_of_transaction_id=self.refund_of_transaction_id,
+            category_id=self.category_id,
+            transfer_account_id=self.transfer_account_id,
+            require_link=True,
+            allocation_count=len(allocs),
+        )
+        if refund_violation:
+            raise ValueError(refund_violation)
+        if allocs:
+            total = sum((a.amount for a in allocs), Decimal("0"))
+            if total > self.amount:
+                raise ValueError(
+                    f"refund allocation total ({total}) cannot exceed refund amount ({self.amount})"
+                )
+            ids = [a.expense_transaction_id for a in allocs]
+            if len(ids) != len(set(ids)):
+                raise ValueError("duplicate expense_transaction_id in refund_allocations")
         return self
 
 
@@ -329,6 +365,8 @@ class TransactionUpdate(BaseModel):
     # split set (send [] together with a category_id to turn a split
     # transaction back into a normal single-category one).
     splits: list[TransactionSplitInput] | None = None
+    # Omitted -> allocations untouched; sent -> replaces the full set.
+    refund_allocations: list[RefundAllocationInput] | None = None
 
     @field_validator("description")
     @classmethod
@@ -387,6 +425,14 @@ class RefundOfSummary(BaseModel):
     amount: Decimal
 
 
+class RefundAllocationRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    expense_transaction_id: int
+    amount: Decimal
+    expense: RefundOfSummary | None = None
+
+
 class TransactionRead(TransactionFields):
     model_config = ConfigDict(from_attributes=True)
 
@@ -405,7 +451,11 @@ class TransactionRead(TransactionFields):
     # Both legs after merge-transfer; CSV preview uses these for hash dedupe.
     import_hashes: list[ImportHashRead] = Field(default_factory=list)
     # Original expense for refunds (name link in list/form); None otherwise.
+    # Synced to the first refund_allocation for compatibility.
     refund_of: RefundOfSummary | None = None
+    refund_allocations: list[RefundAllocationRead] = Field(default_factory=list)
+    # refund.amount − Σ allocations; treated as income in reports when > 0.
+    refund_unallocated: Decimal | None = None
 
 
 class ImportHashAttach(BaseModel):

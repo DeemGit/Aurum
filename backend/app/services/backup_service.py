@@ -28,7 +28,7 @@ from app.models.recurring import RecurringTransaction
 from app.models.settings import AppSettings
 from app.models.tag import Tag
 from app.models.todo import TodoItem
-from app.models.transaction import ImportLog, Transaction, TransactionSplit, TransferMergeArchive
+from app.models.transaction import ImportLog, RefundAllocation, Transaction, TransactionSplit, TransferMergeArchive
 from app.services.settings_service import list_dashboard_excluded_tag_ids, replace_dashboard_excluded_tags
 from app.schemas.backup import (
     AccountBackup,
@@ -45,6 +45,7 @@ from app.schemas.backup import (
     GoalContributionBackup,
     ImportLogBackup,
     RecurringTransactionBackup,
+    RefundAllocationBackup,
     TagBackup,
     TodoItemBackup,
     TransactionBackup,
@@ -67,6 +68,7 @@ async def build_backup(session: AsyncSession) -> BackupPayload:
         await session.execute(select(TransferMergeArchive).order_by(TransferMergeArchive.id))
     ).scalars().all()
     transaction_splits = (await session.execute(select(TransactionSplit))).scalars().all()
+    refund_allocations = (await session.execute(select(RefundAllocation))).scalars().all()
     assets = (await session.execute(select(Asset))).scalars().all()
     valuations = (await session.execute(select(AssetValuation))).scalars().all()
     crypto_portfolios = (await session.execute(select(CryptoPortfolio))).scalars().all()
@@ -97,6 +99,7 @@ async def build_backup(session: AsyncSession) -> BackupPayload:
             TransferMergeArchiveBackup.model_validate(row) for row in transfer_merge_archives
         ],
         transaction_splits=[TransactionSplitBackup.model_validate(row) for row in transaction_splits],
+        refund_allocations=[RefundAllocationBackup.model_validate(row) for row in refund_allocations],
         assets=[AssetBackup.model_validate(row) for row in assets],
         asset_valuations=[AssetValuationBackup.model_validate(row) for row in valuations],
         crypto_portfolios=[CryptoPortfolioBackup.model_validate(row) for row in crypto_portfolios],
@@ -156,6 +159,16 @@ def _validate_references(payload: BackupPayload) -> None:
             raise HTTPException(400, f"Transaction split {s.id} references unknown transaction_id {s.transaction_id}")
         if s.category_id is not None and s.category_id not in category_ids:
             raise HTTPException(400, f"Transaction split {s.id} references unknown category_id {s.category_id}")
+
+    for a in payload.refund_allocations:
+        if a.refund_transaction_id not in transaction_ids:
+            raise HTTPException(
+                400, f"Refund allocation {a.id} references unknown refund_transaction_id {a.refund_transaction_id}"
+            )
+        if a.expense_transaction_id not in transaction_ids:
+            raise HTTPException(
+                400, f"Refund allocation {a.id} references unknown expense_transaction_id {a.expense_transaction_id}"
+            )
 
     for v in payload.asset_valuations:
         if v.asset_id not in asset_ids:
@@ -284,6 +297,7 @@ async def restore_backup(session: AsyncSession, payload: BackupPayload) -> None:
             TransferMergeArchive(**row.model_dump()) for row in payload.transfer_merge_archives
         )
         session.add_all(TransactionSplit(**row.model_dump()) for row in payload.transaction_splits)
+        session.add_all(RefundAllocation(**row.model_dump()) for row in payload.refund_allocations)
 
         session.add_all(AssetValuation(**row.model_dump()) for row in payload.asset_valuations)
 
@@ -332,6 +346,7 @@ async def restore_backup(session: AsyncSession, payload: BackupPayload) -> None:
         await _reset_sequence(session, "transactions", payload.transactions)
         await _reset_sequence(session, "transfer_merge_archives", payload.transfer_merge_archives)
         await _reset_sequence(session, "transaction_splits", payload.transaction_splits)
+        await _reset_sequence(session, "refund_allocations", payload.refund_allocations)
         await _reset_sequence(session, "asset_valuations", payload.asset_valuations)
         # Only needed for explicit-id portfolios from payload — a fallback
         # portfolio (no payload row) already got its id from the sequence
