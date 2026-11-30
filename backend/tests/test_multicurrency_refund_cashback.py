@@ -905,6 +905,33 @@ async def test_cashback_category_scoped_to_account(client: AsyncClient, categori
     assert wrong.status_code == 400
 
 
+async def test_delete_cashback_category_cascades_rates(client: AsyncClient):
+    """DELETE must succeed when monthly rates exist (ORM must not NULL the FK)."""
+    account = (
+        await client.post("/accounts", json={"name": "CB Card", "type": "debit_card", "currency": "USD"})
+    ).json()
+    cat = (
+        await client.post("/cashback-categories", json={"account_id": account["id"], "name": "Fuel"})
+    ).json()
+    rates = await client.put(
+        f"/accounts/{account['id']}/cashback-rates",
+        json={"year": 2026, "month": 11, "rates": [{"cashback_category_id": cat["id"], "percent": "5"}]},
+    )
+    assert rates.status_code == 200
+    assert len(rates.json()) == 1
+
+    deleted = await client.delete(f"/cashback-categories/{cat['id']}")
+    assert deleted.status_code == 204
+
+    listed = await client.get("/cashback-categories", params={"account_id": account["id"]})
+    assert listed.json() == []
+    remaining_rates = await client.get(
+        f"/accounts/{account['id']}/cashback-rates", params={"year": 2026, "month": 11}
+    )
+    assert remaining_rates.status_code == 200
+    assert remaining_rates.json() == []
+
+
 async def test_expense_cashback_auto_and_override(client: AsyncClient, categories):
     from decimal import Decimal
 

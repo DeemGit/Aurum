@@ -25,7 +25,12 @@ class CashbackCategory(Base):
     color: Mapped[str | None] = mapped_column(String(7), nullable=True)
 
     account: Mapped["Account"] = relationship()
-    rates: Mapped[list["AccountCashbackRate"]] = relationship(back_populates="cashback_category")
+    # DB has ON DELETE CASCADE on rates.cashback_category_id; without
+    # passive_deletes SQLAlchemy would NULL the NOT NULL FK and fail the DELETE.
+    rates: Mapped[list["AccountCashbackRate"]] = relationship(
+        back_populates="cashback_category",
+        passive_deletes=True,
+    )
 
     @property
     def account_name(self) -> str | None:
