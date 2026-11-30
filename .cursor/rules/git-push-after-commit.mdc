@@ -1,0 +1,10 @@
+---
+description: После коммита сразу пушить в remote
+alwaysApply: true
+---
+
+# Git: push после коммита
+
+- После каждого успешного `git commit` сразу выполняй `git push` текущей ветки в remote.
+- Не используй `--force` / `--force-with-lease`, пока пользователь явно не попросил.
+- Если push упал (нет upstream, auth, rejected) — сообщи ошибку; не оставляй коммит только локально без попытки push.
