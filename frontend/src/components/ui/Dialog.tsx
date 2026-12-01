@@ -10,8 +10,8 @@ interface DialogProps extends PropsWithChildren {
   title: ReactNode;
   /** When false, clicking the dimmed backdrop does not dismiss (forms). Default true. */
   closeOnOverlayClick?: boolean;
-  /** Extra classes for the panel (e.g. type-tinted background). */
-  panelClassName?: string;
+  /** Extra classes for the title bar (e.g. type-tinted background). */
+  titleClassName?: string;
 }
 
 export function Dialog({
@@ -20,7 +20,7 @@ export function Dialog({
   title,
   children,
   closeOnOverlayClick = true,
-  panelClassName,
+  titleClassName,
 }: DialogProps) {
   const { t } = useTranslation();
 
@@ -43,13 +43,15 @@ export function Dialog({
       onClick={closeOnOverlayClick ? onClose : undefined}
     >
       <div
-        className={cn(
-          "max-h-[90vh] w-full overflow-y-auto rounded-t-2xl border border-border bg-surface-1 p-5 shadow-xl sm:max-w-md sm:rounded-2xl",
-          panelClassName
-        )}
+        className="max-h-[90vh] w-full overflow-y-auto rounded-t-2xl border border-border bg-surface-1 shadow-xl sm:max-w-md sm:rounded-2xl"
         onClick={(event) => event.stopPropagation()}
       >
-        <div className="mb-4 flex items-center justify-between">
+        <div
+          className={cn(
+            "mb-0 flex items-center justify-between rounded-t-2xl px-5 py-4",
+            titleClassName
+          )}
+        >
           <h2 className="text-base font-semibold text-text-primary">{title}</h2>
           <button
             type="button"
@@ -60,7 +62,7 @@ export function Dialog({
             <X size={18} />
           </button>
         </div>
-        {children}
+        <div className="px-5 pb-5 pt-4">{children}</div>
       </div>
     </div>
   );
