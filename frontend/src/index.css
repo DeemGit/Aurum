@@ -20,6 +20,12 @@
   --success: #006300;
   --danger: #c1302a;
 
+  /* Soft row washes for transaction types (same gamut as success/danger/series). */
+  --tx-expense-bg: #f4e9e8;
+  --tx-income-bg: #e7efe7;
+  --tx-transfer-bg: #e8eef6;
+  --tx-refund-bg: #f6ebe6;
+
   --series-1: #2a78d6; /* blue */
   --series-2: #eb6834; /* orange */
   --series-3: #1baf7a; /* aqua */
@@ -46,6 +52,11 @@
     --success: #0ca30c;
     --danger: #e66767;
 
+    --tx-expense-bg: #2a1b1b;
+    --tx-income-bg: #152315;
+    --tx-transfer-bg: #171e28;
+    --tx-refund-bg: #2a1f1a;
+
     --series-1: #3987e5;
     --series-2: #d95926;
     --series-3: #199e70;
@@ -71,6 +82,11 @@
   --success: #0ca30c;
   --danger: #e66767;
 
+  --tx-expense-bg: #2a1b1b;
+  --tx-income-bg: #152315;
+  --tx-transfer-bg: #171e28;
+  --tx-refund-bg: #2a1f1a;
+
   --series-1: #3987e5;
   --series-2: #d95926;
   --series-3: #199e70;
@@ -92,6 +108,11 @@
   --color-gridline: var(--gridline);
   --color-success: var(--success);
   --color-danger: var(--danger);
+
+  --color-tx-expense: var(--tx-expense-bg);
+  --color-tx-income: var(--tx-income-bg);
+  --color-tx-transfer: var(--tx-transfer-bg);
+  --color-tx-refund: var(--tx-refund-bg);
 
   --color-series-1: var(--series-1);
   --color-series-2: var(--series-2);
