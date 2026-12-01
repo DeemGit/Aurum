@@ -24,6 +24,8 @@ def upgrade() -> None:
         "cashback_categories",
         sa.Column("percent", sa.Numeric(6, 3), nullable=True),
     )
+    # Must drop before backfill clones the same name into another month.
+    op.drop_constraint("uq_cashback_categories_account_name", "cashback_categories", type_="unique")
 
     conn = op.get_bind()
 
@@ -144,7 +146,6 @@ def upgrade() -> None:
     op.alter_column("cashback_categories", "month", nullable=False)
     op.alter_column("cashback_categories", "percent", nullable=False, server_default="0")
 
-    op.drop_constraint("uq_cashback_categories_account_name", "cashback_categories", type_="unique")
     op.create_unique_constraint(
         "uq_cashback_categories_account_month_name",
         "cashback_categories",
