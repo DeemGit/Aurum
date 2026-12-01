@@ -10,9 +10,18 @@ interface DialogProps extends PropsWithChildren {
   title: ReactNode;
   /** When false, clicking the dimmed backdrop does not dismiss (forms). Default true. */
   closeOnOverlayClick?: boolean;
+  /** Extra classes for the panel (e.g. type-tinted background). */
+  panelClassName?: string;
 }
 
-export function Dialog({ open, onClose, title, children, closeOnOverlayClick = true }: DialogProps) {
+export function Dialog({
+  open,
+  onClose,
+  title,
+  children,
+  closeOnOverlayClick = true,
+  panelClassName,
+}: DialogProps) {
   const { t } = useTranslation();
 
   useEffect(() => {
@@ -34,7 +43,10 @@ export function Dialog({ open, onClose, title, children, closeOnOverlayClick = t
       onClick={closeOnOverlayClick ? onClose : undefined}
     >
       <div
-        className="max-h-[90vh] w-full overflow-y-auto rounded-t-2xl border border-border bg-surface-1 p-5 shadow-xl sm:max-w-md sm:rounded-2xl"
+        className={cn(
+          "max-h-[90vh] w-full overflow-y-auto rounded-t-2xl border border-border bg-surface-1 p-5 shadow-xl sm:max-w-md sm:rounded-2xl",
+          panelClassName
+        )}
         onClick={(event) => event.stopPropagation()}
       >
         <div className="mb-4 flex items-center justify-between">

@@ -7,15 +7,6 @@ import { categoryPath, translateCategoryName } from "@/lib/categoryLabels";
 import { useTransactions } from "@/hooks/useTransactions";
 import { useCategories } from "@/hooks/useCategories";
 import { useAppSettings } from "@/hooks/useSettings";
-import { cn } from "@/lib/utils";
-import type { TransactionType } from "@/types";
-
-const TX_TYPE_ROW_BG: Record<TransactionType, string> = {
-  expense: "bg-tx-expense",
-  income: "bg-tx-income",
-  transfer: "bg-tx-transfer",
-  refund: "bg-tx-refund",
-};
 
 interface RecentTransactionsCardProps {
   year: number;
@@ -65,13 +56,7 @@ export function RecentTransactionsCard({ year, month }: RecentTransactionsCardPr
                   ? categoryPath(tx.category, categories)
                   : null;
               return (
-                <li
-                  key={tx.id}
-                  className={cn(
-                    "flex items-center gap-3 rounded-lg px-2 py-2.5 -mx-2 first:mt-0",
-                    TX_TYPE_ROW_BG[tx.type]
-                  )}
-                >
+                <li key={tx.id} className="flex items-center gap-3 py-2.5 first:pt-0 last:pb-0">
                   <span
                     className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full"
                     style={{ backgroundColor: `${color}26` }}

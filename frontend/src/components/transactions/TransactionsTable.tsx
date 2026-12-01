@@ -8,16 +8,9 @@ import { useTranslation } from "@/lib/i18n";
 import { categoryPath, translateCategoryName } from "@/lib/categoryLabels";
 import { useCategories } from "@/hooks/useCategories";
 import { cn } from "@/lib/utils";
-import type { Transaction, TransactionType } from "@/types";
+import type { Transaction } from "@/types";
 
 export type TransactionSelectMode = "toggle" | "fromHere";
-
-const TX_TYPE_ROW_BG: Record<TransactionType, string> = {
-  expense: "bg-tx-expense",
-  income: "bg-tx-income",
-  transfer: "bg-tx-transfer",
-  refund: "bg-tx-refund",
-};
 
 interface TransactionsTableProps {
   items: Transaction[];
@@ -219,9 +212,8 @@ export function TransactionsTable({
             <li
               key={tx.id}
               className={cn(
-                "group flex items-center gap-3 rounded-lg px-2 py-3 -mx-2",
-                TX_TYPE_ROW_BG[tx.type],
-                isSelected && "bg-surface-2"
+                "group flex items-center gap-3 py-3",
+                isSelected && "rounded-lg bg-surface-2"
               )}
               aria-selected={isSelected}
             >

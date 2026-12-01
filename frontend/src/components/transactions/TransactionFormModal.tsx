@@ -30,6 +30,13 @@ import {
 } from "@/lib/suggestFromHistory";
 import type { ImportHash, Tag, Transaction, TransactionInput, TransactionSplitInput, TransactionType } from "@/types";
 
+const TX_TYPE_PANEL_BG: Record<TransactionType, string> = {
+  expense: "bg-tx-expense",
+  income: "bg-tx-income",
+  transfer: "bg-tx-transfer",
+  refund: "bg-tx-refund",
+};
+
 type MergeCandidate = { transaction: Transaction; delta_seconds: number };
 
 interface TransactionFormModalProps {
@@ -727,6 +734,7 @@ export function TransactionFormModal({
       open={open}
       onClose={onClose}
       closeOnOverlayClick={false}
+      panelClassName={TX_TYPE_PANEL_BG[form.type]}
       title={
         transaction && !createAsCopy
           ? transaction.import_log_id != null
