@@ -6,11 +6,15 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 class CashbackCategoryCreate(BaseModel):
     account_id: int
     name: str = Field(min_length=1, max_length=100)
+    year: int = Field(ge=2000, le=2100)
+    month: int = Field(ge=1, le=12)
+    percent: Decimal = Field(ge=0, max_digits=6, decimal_places=3)
     color: str | None = Field(default=None, pattern=r"^#[0-9a-fA-F]{6}$")
 
 
 class CashbackCategoryUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=100)
+    percent: Decimal | None = Field(default=None, ge=0, max_digits=6, decimal_places=3)
     color: str | None = Field(default=None, pattern=r"^#[0-9a-fA-F]{6}$")
 
 
@@ -22,32 +26,13 @@ class CashbackCategoryRead(BaseModel):
     account_name: str | None = None
     name: str
     color: str | None = None
-
-
-class AccountCashbackRateItem(BaseModel):
-    cashback_category_id: int
-    percent: Decimal = Field(ge=0, max_digits=6, decimal_places=3)
-
-
-class AccountCashbackRatesUpsert(BaseModel):
-    year: int = Field(ge=2000, le=2100)
-    month: int = Field(ge=1, le=12)
-    rates: list[AccountCashbackRateItem] = Field(default_factory=list)
-
-
-class AccountCashbackRateRead(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
-    id: int
-    account_id: int
     year: int
     month: int
-    cashback_category_id: int
-    cashback_category: CashbackCategoryRead | None = None
     percent: Decimal
 
 
-class AccountCashbackRatesCopy(BaseModel):
+class CashbackCategoriesCopy(BaseModel):
+    account_id: int
     from_year: int = Field(ge=2000, le=2100)
     from_month: int = Field(ge=1, le=12)
     to_year: int = Field(ge=2000, le=2100)

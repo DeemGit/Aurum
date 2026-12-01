@@ -6,14 +6,12 @@ import { Input, Label, Select } from "@/components/ui/Input";
 import { MonthSelector } from "@/components/layout/MonthSelector";
 import { useAccounts, useUpdateAccount } from "@/hooks/useAccounts";
 import {
-  copyAccountCashbackRates,
+  copyCashbackCategories,
   createCashbackCategory,
   deleteCashbackCategory,
-  fetchAccountCashbackRates,
   fetchCashbackCategories,
   fetchCashbackReport,
   updateCashbackCategory,
-  upsertAccountCashbackRates,
 } from "@/api/cashback";
 import { formatCurrency } from "@/lib/format";
 import { useTranslation, type TranslationKey } from "@/lib/i18n";
@@ -41,40 +39,15 @@ export function CashbackPage() {
     () => nonCashAccounts.find((account) => String(account.id) === accountId) ?? null,
     [nonCashAccounts, accountId]
   );
-  const accountFilterId = accountId ? Number(accountId) : undefined;
 
   const categoriesQuery = useQuery({
-    queryKey: ["cashback-categories", accountId || "all"],
-    queryFn: () => fetchCashbackCategories(accountFilterId),
-  });
-
-  const ratesQuery = useQuery({
-    queryKey: ["cashback-rates", accountId, year, month],
-    queryFn: () => fetchAccountCashbackRates(Number(accountId), year, month),
-    enabled: Boolean(accountId),
-  });
-
-  // For "all accounts" view: load rates per account for the month.
-  const allRatesQueries = useQuery({
-    queryKey: ["cashback-rates-all", year, month, nonCashAccounts.map((a) => a.id).join(",")],
-    queryFn: async () => {
-      const chunks = await Promise.all(
-        nonCashAccounts.map(async (account) => ({
-          account,
-          rates: await fetchAccountCashbackRates(account.id, year, month),
-        }))
-      );
-      return chunks.flatMap(({ account, rates }) =>
-        rates.map((rate) => ({
-          accountId: account.id,
-          accountName: account.name,
-          categoryId: rate.cashback_category_id,
-          categoryName: rate.cashback_category?.name ?? `#${rate.cashback_category_id}`,
-          percent: rate.percent,
-        }))
-      );
-    },
-    enabled: !accountId && nonCashAccounts.length > 0,
+    queryKey: ["cashback-categories", accountId || "all", year, month],
+    queryFn: () =>
+      fetchCashbackCategories({
+        accountId: accountId ? Number(accountId) : undefined,
+        year,
+        month,
+      }),
   });
 
   const reportQuery = useQuery({
@@ -85,34 +58,23 @@ export function CashbackPage() {
   useEffect(() => {
     setDraftNames({});
     setDraftPercents({});
-  }, [accountId, year, month, categoriesQuery.dataUpdatedAt, ratesQuery.dataUpdatedAt]);
+  }, [accountId, year, month, categoriesQuery.dataUpdatedAt]);
 
   const invalidateCashback = () => {
     queryClient.invalidateQueries({ queryKey: ["cashback-categories"] });
-    queryClient.invalidateQueries({ queryKey: ["cashback-rates"] });
-    queryClient.invalidateQueries({ queryKey: ["cashback-rates-all"] });
     queryClient.invalidateQueries({ queryKey: ["cashback-report"] });
   };
 
   const createCategory = useMutation({
     mutationFn: async () => {
-      const category = await createCashbackCategory({
+      const percent = newCategoryPercent.trim() || "0";
+      return createCashbackCategory({
         account_id: Number(accountId),
         name: newCategoryName.trim(),
+        year,
+        month,
+        percent,
       });
-      const percent = newCategoryPercent.trim();
-      if (percent && Number(percent) > 0) {
-        const existing = (ratesQuery.data ?? []).map((rate) => ({
-          cashback_category_id: rate.cashback_category_id,
-          percent: rate.percent,
-        }));
-        await upsertAccountCashbackRates(Number(accountId), {
-          year,
-          month,
-          rates: [...existing, { cashback_category_id: category.id, percent }],
-        });
-      }
-      return category;
     },
     onSuccess: () => {
       setNewCategoryName("");
@@ -121,8 +83,9 @@ export function CashbackPage() {
     },
   });
 
-  const saveCategoryName = useMutation({
-    mutationFn: ({ id, name }: { id: number; name: string }) => updateCashbackCategory(id, { name }),
+  const saveCategory = useMutation({
+    mutationFn: ({ id, name, percent }: { id: number; name?: string; percent?: string }) =>
+      updateCashbackCategory(id, { name, percent }),
     onSuccess: invalidateCashback,
   });
 
@@ -131,9 +94,23 @@ export function CashbackPage() {
     onSuccess: invalidateCashback,
   });
 
-  const saveRates = useMutation({
-    mutationFn: (rates: { cashback_category_id: number; percent: string }[]) =>
-      upsertAccountCashbackRates(Number(accountId), { year, month, rates }),
+  const saveMonth = useMutation({
+    mutationFn: async () => {
+      const rows = categoriesQuery.data ?? [];
+      await Promise.all(
+        rows.map((category) => {
+          const name = (draftNames[category.id] ?? category.name).trim();
+          const percent = draftPercents[category.id] ?? category.percent;
+          const nameChanged = name && name !== category.name;
+          const percentChanged = String(percent) !== String(category.percent);
+          if (!nameChanged && !percentChanged) return Promise.resolve(category);
+          return updateCashbackCategory(category.id, {
+            ...(nameChanged ? { name } : {}),
+            ...(percentChanged ? { percent: String(percent) } : {}),
+          });
+        })
+      );
+    },
     onSuccess: invalidateCashback,
   });
 
@@ -141,7 +118,8 @@ export function CashbackPage() {
     mutationFn: () => {
       const nextMonth = month === 12 ? 1 : month + 1;
       const nextYear = month === 12 ? year + 1 : year;
-      return copyAccountCashbackRates(Number(accountId), {
+      return copyCashbackCategories({
+        account_id: Number(accountId),
         from_year: year,
         from_month: month,
         to_year: nextYear,
@@ -154,11 +132,19 @@ export function CashbackPage() {
   const nameFor = (categoryId: number, fallback: string) =>
     draftNames[categoryId] !== undefined ? draftNames[categoryId] : fallback;
 
-  const percentFor = (categoryId: number) => {
-    if (draftPercents[categoryId] !== undefined) return draftPercents[categoryId];
-    const existing = ratesQuery.data?.find((rate) => rate.cashback_category_id === categoryId);
-    return existing?.percent ?? "0";
-  };
+  const percentFor = (categoryId: number, fallback: string) =>
+    draftPercents[categoryId] !== undefined ? draftPercents[categoryId] : fallback;
+
+  const allAccountRows = useMemo(() => {
+    if (accountId) return [];
+    return (categoriesQuery.data ?? []).map((category) => ({
+      accountId: category.account_id,
+      accountName: category.account_name ?? `#${category.account_id}`,
+      categoryId: category.id,
+      categoryName: category.name,
+      percent: category.percent,
+    }));
+  }, [accountId, categoriesQuery.data]);
 
   return (
     <div className="space-y-5">
@@ -193,13 +179,14 @@ export function CashbackPage() {
               </Select>
             </div>
           </div>
+          <p className="text-xs text-text-muted">{t("cashback.editSelectedMonthHint")}</p>
 
           {!accountId && (
             <div className="space-y-2">
               <h3 className="text-sm font-medium text-text-primary">{t("cashback.ratesTitle")}</h3>
               <p className="text-xs text-text-muted">{t("cashback.allAccountsReadonly")}</p>
               <ul className="divide-y divide-gridline text-sm">
-                {(allRatesQueries.data ?? []).map((row) => (
+                {allAccountRows.map((row) => (
                   <li
                     key={`${row.accountId}-${row.categoryId}`}
                     className="flex flex-col gap-1 py-2 sm:flex-row sm:items-center sm:justify-between"
@@ -210,7 +197,7 @@ export function CashbackPage() {
                     <span className="tabular-nums text-text-muted">{row.percent}%</span>
                   </li>
                 ))}
-                {(allRatesQueries.data ?? []).length === 0 && (
+                {allAccountRows.length === 0 && (
                   <li className="py-2 text-text-muted">{t("cashback.selectAccountHint")}</li>
                 )}
               </ul>
@@ -283,7 +270,7 @@ export function CashbackPage() {
                         onBlur={() => {
                           const next = nameFor(category.id, category.name).trim();
                           if (next && next !== category.name) {
-                            saveCategoryName.mutate({ id: category.id, name: next });
+                            saveCategory.mutate({ id: category.id, name: next });
                           }
                         }}
                         className="min-w-0 flex-1"
@@ -295,7 +282,7 @@ export function CashbackPage() {
                           step="0.001"
                           min="0"
                           className="w-24"
-                          value={percentFor(category.id)}
+                          value={percentFor(category.id, category.percent)}
                           onChange={(event) =>
                             setDraftPercents((prev) => ({ ...prev, [category.id]: event.target.value }))
                           }
@@ -315,19 +302,7 @@ export function CashbackPage() {
                 </ul>
 
                 <div className="flex flex-wrap gap-2">
-                  <Button
-                    type="button"
-                    disabled={saveRates.isPending}
-                    onClick={() => {
-                      const rates = (categoriesQuery.data ?? [])
-                        .map((category) => ({
-                          cashback_category_id: category.id,
-                          percent: percentFor(category.id) || "0",
-                        }))
-                        .filter((rate) => Number(rate.percent) > 0);
-                      saveRates.mutate(rates);
-                    }}
-                  >
+                  <Button type="button" disabled={saveMonth.isPending} onClick={() => saveMonth.mutate()}>
                     {t("common.save")}
                   </Button>
                   <Button

@@ -1,5 +1,5 @@
-"""Cashback category catalogue, per-account monthly rates, and the expected
-vs actual cashback report.
+"""Month-scoped cashback categories (name + % per account/month) and the
+expected vs actual cashback report.
 """
 import calendar
 from collections import defaultdict
@@ -7,17 +7,16 @@ from datetime import date
 from decimal import Decimal, ROUND_FLOOR
 
 from fastapi import HTTPException
-from sqlalchemy import delete, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.models.account import Account
-from app.models.cashback import AccountCashbackRate, CashbackCategory
+from app.models.cashback import CashbackCategory
 from app.models.enums import AccountType, CashbackRounding, TransactionType
 from app.models.transaction import Transaction
 from app.schemas.cashback import (
-    AccountCashbackRatesCopy,
-    AccountCashbackRatesUpsert,
+    CashbackCategoriesCopy,
     CashbackCategoryCreate,
     CashbackCategoryUpdate,
     CashbackReport,
@@ -28,6 +27,10 @@ from app.schemas.cashback import (
 def _reject_cash_account(account: Account) -> None:
     if account.type == AccountType.CASH:
         raise HTTPException(status_code=400, detail="Cash accounts do not support cashback rates")
+
+
+def _unique_name_conflict(exc: BaseException) -> bool:
+    return "uq_cashback_categories_account_month_name" in str(exc)
 
 
 def compute_cashback_amount(
@@ -55,7 +58,7 @@ async def resolve_expense_cashback_amount(
     explicit_amount: Decimal | None,
     amount_provided: bool,
 ) -> Decimal | None:
-    """If the client sent cashback_amount, keep it. Otherwise derive from rates."""
+    """If the client sent cashback_amount, keep it. Otherwise derive from the category %."""
     if amount_provided:
         return explicit_amount
     if cashback_category_id is None:
@@ -63,19 +66,15 @@ async def resolve_expense_cashback_amount(
     account = await session.get(Account, account_id)
     if account is None or account.type == AccountType.CASH:
         return Decimal("0")
-    rate = (
-        await session.execute(
-            select(AccountCashbackRate.percent).where(
-                AccountCashbackRate.account_id == account_id,
-                AccountCashbackRate.year == tx_date.year,
-                AccountCashbackRate.month == tx_date.month,
-                AccountCashbackRate.cashback_category_id == cashback_category_id,
-            )
-        )
-    ).scalar_one_or_none()
-    if rate is None:
+    category = await session.get(CashbackCategory, cashback_category_id)
+    if (
+        category is None
+        or category.account_id != account_id
+        or category.year != tx_date.year
+        or category.month != tx_date.month
+    ):
         return Decimal("0")
-    return compute_cashback_amount(amount, rate, account.cashback_rounding)
+    return compute_cashback_amount(amount, category.percent, account.cashback_rounding)
 
 
 async def _load_category(session: AsyncSession, category_id: int) -> CashbackCategory:
@@ -91,15 +90,28 @@ async def _load_category(session: AsyncSession, category_id: int) -> CashbackCat
 
 
 async def list_cashback_categories(
-    session: AsyncSession, account_id: int | None = None
+    session: AsyncSession,
+    *,
+    account_id: int | None = None,
+    year: int | None = None,
+    month: int | None = None,
 ) -> list[CashbackCategory]:
     stmt = (
         select(CashbackCategory)
         .options(selectinload(CashbackCategory.account))
-        .order_by(CashbackCategory.account_id, CashbackCategory.name)
+        .order_by(
+            CashbackCategory.account_id,
+            CashbackCategory.year,
+            CashbackCategory.month,
+            CashbackCategory.name,
+        )
     )
     if account_id is not None:
         stmt = stmt.where(CashbackCategory.account_id == account_id)
+    if year is not None:
+        stmt = stmt.where(CashbackCategory.year == year)
+    if month is not None:
+        stmt = stmt.where(CashbackCategory.month == month)
     result = await session.execute(stmt)
     return list(result.scalars().all())
 
@@ -115,9 +127,10 @@ async def create_cashback_category(session: AsyncSession, payload: CashbackCateg
         await session.commit()
     except Exception as exc:
         await session.rollback()
-        if "uq_cashback_categories_account_name" in str(exc):
+        if _unique_name_conflict(exc):
             raise HTTPException(
-                status_code=409, detail="Cashback category name already exists on this account"
+                status_code=409,
+                detail="Cashback category name already exists on this account for that month",
             ) from exc
         raise
     return await _load_category(session, category.id)
@@ -135,9 +148,10 @@ async def update_cashback_category(
         await session.commit()
     except Exception as exc:
         await session.rollback()
-        if "uq_cashback_categories_account_name" in str(exc):
+        if _unique_name_conflict(exc):
             raise HTTPException(
-                status_code=409, detail="Cashback category name already exists on this account"
+                status_code=409,
+                detail="Cashback category name already exists on this account for that month",
             ) from exc
         raise
     return await _load_category(session, category_id)
@@ -152,9 +166,13 @@ async def delete_cashback_category(session: AsyncSession, category_id: int) -> N
 
 
 async def ensure_cashback_category_for_account(
-    session: AsyncSession, *, cashback_category_id: int | None, account_id: int
+    session: AsyncSession,
+    *,
+    cashback_category_id: int | None,
+    account_id: int,
+    tx_date: date,
 ) -> None:
-    """Reject a cashback category that belongs to a different account."""
+    """Reject a cashback category that belongs to another account or month."""
     if cashback_category_id is None:
         return
     category = await session.get(CashbackCategory, cashback_category_id)
@@ -164,98 +182,58 @@ async def ensure_cashback_category_for_account(
         raise HTTPException(
             status_code=400, detail="cashback_category_id must belong to the transaction account"
         )
-
-
-async def list_account_rates(
-    session: AsyncSession, account_id: int, year: int, month: int
-) -> list[AccountCashbackRate]:
-    account = await session.get(Account, account_id)
-    if account is None:
-        raise HTTPException(status_code=404, detail="Account not found")
-    _reject_cash_account(account)
-    result = await session.execute(
-        select(AccountCashbackRate)
-        .options(
-            selectinload(AccountCashbackRate.cashback_category).selectinload(CashbackCategory.account)
+    if category.year != tx_date.year or category.month != tx_date.month:
+        raise HTTPException(
+            status_code=400,
+            detail="cashback_category_id must belong to the transaction month",
         )
-        .where(
-            AccountCashbackRate.account_id == account_id,
-            AccountCashbackRate.year == year,
-            AccountCashbackRate.month == month,
-        )
-        .order_by(AccountCashbackRate.id)
-    )
-    return list(result.scalars().all())
 
 
-async def upsert_account_rates(
-    session: AsyncSession, account_id: int, payload: AccountCashbackRatesUpsert
-) -> list[AccountCashbackRate]:
-    account = await session.get(Account, account_id)
+async def copy_cashback_categories(
+    session: AsyncSession, payload: CashbackCategoriesCopy
+) -> list[CashbackCategory]:
+    account = await session.get(Account, payload.account_id)
     if account is None:
         raise HTTPException(status_code=404, detail="Account not found")
     _reject_cash_account(account)
 
-    category_ids = {item.cashback_category_id for item in payload.rates}
-    if category_ids:
-        rows = list(
-            (
-                await session.execute(
-                    select(CashbackCategory.id, CashbackCategory.account_id).where(
-                        CashbackCategory.id.in_(category_ids)
-                    )
-                )
-            ).all()
-        )
-        found = {row[0] for row in rows}
-        missing = category_ids - found
-        if missing:
-            raise HTTPException(status_code=400, detail=f"Unknown cashback category id(s): {sorted(missing)}")
-        wrong_account = sorted(row[0] for row in rows if row[1] != account_id)
-        if wrong_account:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Cashback category id(s) belong to another account: {wrong_account}",
-            )
+    if payload.from_year == payload.to_year and payload.from_month == payload.to_month:
+        raise HTTPException(status_code=400, detail="from and to month must differ")
 
-    await session.execute(
-        delete(AccountCashbackRate).where(
-            AccountCashbackRate.account_id == account_id,
-            AccountCashbackRate.year == payload.year,
-            AccountCashbackRate.month == payload.month,
-        )
+    source = await list_cashback_categories(
+        session,
+        account_id=payload.account_id,
+        year=payload.from_year,
+        month=payload.from_month,
     )
-    for item in payload.rates:
+    # Replace any existing offers in the target month.
+    existing_target = await list_cashback_categories(
+        session,
+        account_id=payload.account_id,
+        year=payload.to_year,
+        month=payload.to_month,
+    )
+    for row in existing_target:
+        await session.delete(row)
+    await session.flush()
+
+    for src in source:
         session.add(
-            AccountCashbackRate(
-                account_id=account_id,
-                year=payload.year,
-                month=payload.month,
-                cashback_category_id=item.cashback_category_id,
-                percent=item.percent,
+            CashbackCategory(
+                account_id=payload.account_id,
+                name=src.name,
+                color=src.color,
+                year=payload.to_year,
+                month=payload.to_month,
+                percent=src.percent,
             )
         )
     await session.commit()
-    return await list_account_rates(session, account_id, payload.year, payload.month)
-
-
-async def copy_account_rates(
-    session: AsyncSession, account_id: int, payload: AccountCashbackRatesCopy
-) -> list[AccountCashbackRate]:
-    source = await list_account_rates(session, account_id, payload.from_year, payload.from_month)
-    from app.schemas.cashback import AccountCashbackRateItem
-
-    return await upsert_account_rates(
+    return await list_cashback_categories(
         session,
-        account_id,
-        AccountCashbackRatesUpsert(
-            year=payload.to_year,
-            month=payload.to_month,
-            rates=[
-                AccountCashbackRateItem(cashback_category_id=r.cashback_category_id, percent=r.percent)
-                for r in source
-            ],
-        ),
+        account_id=payload.account_id,
+        year=payload.to_year,
+        month=payload.to_month,
     )
 
 

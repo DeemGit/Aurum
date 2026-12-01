@@ -3,9 +3,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_session
 from app.schemas.cashback import (
-    AccountCashbackRateRead,
-    AccountCashbackRatesCopy,
-    AccountCashbackRatesUpsert,
+    CashbackCategoriesCopy,
     CashbackCategoryCreate,
     CashbackCategoryRead,
     CashbackCategoryUpdate,
@@ -19,9 +17,13 @@ router = APIRouter(tags=["cashback"])
 @router.get("/cashback-categories", response_model=list[CashbackCategoryRead])
 async def list_categories(
     account_id: int | None = None,
+    year: int | None = Query(default=None, ge=2000, le=2100),
+    month: int | None = Query(default=None, ge=1, le=12),
     session: AsyncSession = Depends(get_session),
 ) -> list[CashbackCategoryRead]:
-    return await cashback_service.list_cashback_categories(session, account_id=account_id)
+    return await cashback_service.list_cashback_categories(
+        session, account_id=account_id, year=year, month=month
+    )
 
 
 @router.post("/cashback-categories", response_model=CashbackCategoryRead, status_code=201)
@@ -43,32 +45,11 @@ async def delete_category(category_id: int, session: AsyncSession = Depends(get_
     await cashback_service.delete_cashback_category(session, category_id)
 
 
-@router.get("/accounts/{account_id}/cashback-rates", response_model=list[AccountCashbackRateRead])
-async def list_rates(
-    account_id: int,
-    year: int = Query(ge=2000, le=2100),
-    month: int = Query(ge=1, le=12),
-    session: AsyncSession = Depends(get_session),
-) -> list[AccountCashbackRateRead]:
-    return await cashback_service.list_account_rates(session, account_id, year, month)
-
-
-@router.put("/accounts/{account_id}/cashback-rates", response_model=list[AccountCashbackRateRead])
-async def upsert_rates(
-    account_id: int,
-    payload: AccountCashbackRatesUpsert,
-    session: AsyncSession = Depends(get_session),
-) -> list[AccountCashbackRateRead]:
-    return await cashback_service.upsert_account_rates(session, account_id, payload)
-
-
-@router.post("/accounts/{account_id}/cashback-rates/copy", response_model=list[AccountCashbackRateRead])
-async def copy_rates(
-    account_id: int,
-    payload: AccountCashbackRatesCopy,
-    session: AsyncSession = Depends(get_session),
-) -> list[AccountCashbackRateRead]:
-    return await cashback_service.copy_account_rates(session, account_id, payload)
+@router.post("/cashback-categories/copy", response_model=list[CashbackCategoryRead])
+async def copy_categories(
+    payload: CashbackCategoriesCopy, session: AsyncSession = Depends(get_session)
+) -> list[CashbackCategoryRead]:
+    return await cashback_service.copy_cashback_categories(session, payload)
 
 
 @router.get("/reports/cashback", response_model=CashbackReport)

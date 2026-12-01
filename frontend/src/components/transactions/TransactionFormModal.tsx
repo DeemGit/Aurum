@@ -15,7 +15,7 @@ import {
   useTransferMatches,
   useUpdateTransaction,
 } from "@/hooks/useTransactions";
-import { fetchAccountCashbackRates, fetchCashbackCategories } from "@/api/cashback";
+import { fetchCashbackCategories } from "@/api/cashback";
 import { ApiError } from "@/api/client";
 import { BANK_PRESETS } from "@/lib/bankPresets";
 import { computeCashbackAmount } from "@/lib/cashback";
@@ -174,42 +174,35 @@ export function TransactionFormModal({
 
   const cashbackExpectedKey = transaction && !createAsCopy ? transaction.id : "new";
   const cashbackHydrated = hydratedKey === cashbackExpectedKey;
-  const cashbackCategoriesQuery = useQuery({
-    queryKey: ["cashback-categories", form.account_id],
-    queryFn: () => fetchCashbackCategories(Number(form.account_id)),
-    enabled:
-      open &&
-      cashbackHydrated &&
-      Boolean(form.account_id) &&
-      (form.type === "expense" || form.type === "refund"),
-  });
   const cashbackYear = form.date ? Number(form.date.slice(0, 4)) : new Date().getFullYear();
   const cashbackMonth = form.date ? Number(form.date.slice(5, 7)) : new Date().getMonth() + 1;
-  const cashbackRatesQuery = useQuery({
-    queryKey: ["cashback-rates", form.account_id, cashbackYear, cashbackMonth],
-    queryFn: () => fetchAccountCashbackRates(Number(form.account_id), cashbackYear, cashbackMonth),
+  const cashbackCategoriesQuery = useQuery({
+    queryKey: ["cashback-categories", form.account_id, cashbackYear, cashbackMonth],
+    queryFn: () =>
+      fetchCashbackCategories({
+        accountId: Number(form.account_id),
+        year: cashbackYear,
+        month: cashbackMonth,
+      }),
     enabled:
       open &&
       cashbackHydrated &&
       Boolean(form.account_id) &&
+      Boolean(form.date) &&
       (form.type === "expense" || form.type === "refund"),
   });
-  // Categories with a positive rate for the transaction's month; keep a legacy
-  // selection visible even if that month has no rate for it.
+  // Offers for the transaction's month (percent > 0). Keep a zero-% selection
+  // visible if it still belongs to this month so the user can clear it.
   const cashbackCategoryOptions = useMemo(() => {
-    const byId = new Map((cashbackCategoriesQuery.data ?? []).map((category) => [category.id, category]));
-    const fromRates = (cashbackRatesQuery.data ?? [])
-      .filter((row) => Number(row.percent) > 0)
-      .map((row) => row.cashback_category ?? byId.get(row.cashback_category_id) ?? null)
-      .filter((category): category is NonNullable<typeof category> => category != null);
-    const seen = new Set(fromRates.map((category) => category.id));
+    const monthRows = cashbackCategoriesQuery.data ?? [];
+    const rows = monthRows.filter((category) => Number(category.percent) > 0);
     const selectedId = form.cashback_category_id ? Number(form.cashback_category_id) : null;
-    if (selectedId != null && !seen.has(selectedId)) {
-      const selected = byId.get(selectedId);
-      if (selected) fromRates.push(selected);
+    if (selectedId != null && !rows.some((category) => category.id === selectedId)) {
+      const selected = monthRows.find((category) => category.id === selectedId);
+      if (selected) return [...rows, selected];
     }
-    return fromRates;
-  }, [cashbackCategoriesQuery.data, cashbackRatesQuery.data, form.cashback_category_id]);
+    return rows;
+  }, [cashbackCategoriesQuery.data, form.cashback_category_id]);
 
   const selectedAccount = useMemo(
     () => accounts?.find((account) => String(account.id) === form.account_id) ?? null,
@@ -377,10 +370,11 @@ export function TransactionFormModal({
   }
 
   useEffect(() => {
-    if (!open || !form.cashback_category_id || !cashbackCategoriesQuery.data) return;
+    if (!open || !form.cashback_category_id || !cashbackCategoriesQuery.isSuccess) return;
     const expectedKey = transaction && !createAsCopy ? transaction.id : "new";
     if (hydratedKey !== expectedKey) return;
-    const stillValid = cashbackCategoriesQuery.data.some(
+    // Drop selection when the date moves to a month that does not include it.
+    const stillValid = (cashbackCategoriesQuery.data ?? []).some(
       (category) => String(category.id) === form.cashback_category_id
     );
     if (!stillValid) {
@@ -390,6 +384,7 @@ export function TransactionFormModal({
   }, [
     open,
     form.cashback_category_id,
+    cashbackCategoriesQuery.isSuccess,
     cashbackCategoriesQuery.data,
     hydratedKey,
     transaction,
@@ -405,18 +400,18 @@ export function TransactionFormModal({
     // Refund clawback is manual only — auto-compute would treat the refund
     // amount like a purchase and show the full expense cashback as a pill.
     if (form.type !== "expense") return;
-    // Don't compute against a stale/other-month rates payload.
-    if (!cashbackRatesQuery.isSuccess) return;
+    // Don't compute against a stale/other-month categories payload.
+    if (!cashbackCategoriesQuery.isSuccess) return;
     if (!form.cashback_category_id || !form.amount || !selectedAccount) {
       if (!form.cashback_category_id && form.cashback_amount !== "") {
         setForm((prev) => ({ ...prev, cashback_amount: "" }));
       }
       return;
     }
-    const rate = cashbackRatesQuery.data?.find(
-      (row) => String(row.cashback_category_id) === form.cashback_category_id
+    const category = cashbackCategoryOptions.find(
+      (row) => String(row.id) === form.cashback_category_id
     );
-    const percent = rate ? Number(rate.percent) : 0;
+    const percent = category ? Number(category.percent) : 0;
     const computed = computeCashbackAmount(Number(form.amount), percent, selectedAccount.cashback_rounding);
     const next = String(computed);
     if (form.cashback_amount !== next) {
@@ -435,8 +430,8 @@ export function TransactionFormModal({
     form.account_id,
     form.date,
     selectedAccount,
-    cashbackRatesQuery.data,
-    cashbackRatesQuery.isSuccess,
+    cashbackCategoryOptions,
+    cashbackCategoriesQuery.isSuccess,
   ]);
 
   const kindCategories = (categories ?? []).filter((category) =>

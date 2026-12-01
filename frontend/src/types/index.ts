@@ -101,6 +101,9 @@ export interface CashbackCategory {
   account_name: string | null;
   name: string;
   color: string | null;
+  year: number;
+  month: number;
+  percent: string;
 }
 
 export interface ImportHash {

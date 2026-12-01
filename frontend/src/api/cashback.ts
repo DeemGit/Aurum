@@ -1,16 +1,6 @@
 import { api } from "@/api/client";
 import type { CashbackCategory } from "@/types";
 
-export interface AccountCashbackRate {
-  id: number;
-  account_id: number;
-  year: number;
-  month: number;
-  cashback_category_id: number;
-  cashback_category: CashbackCategory | null;
-  percent: string;
-}
-
 export interface CashbackReport {
   account_id: number | null;
   year: number;
@@ -27,14 +17,25 @@ export interface CashbackReport {
   }[];
 }
 
-export function fetchCashbackCategories(accountId?: number) {
-  const params = accountId ? `?account_id=${accountId}` : "";
-  return api.get<CashbackCategory[]>(`/cashback-categories${params}`);
+export function fetchCashbackCategories(opts?: {
+  accountId?: number;
+  year?: number;
+  month?: number;
+}) {
+  const params = new URLSearchParams();
+  if (opts?.accountId != null) params.set("account_id", String(opts.accountId));
+  if (opts?.year != null) params.set("year", String(opts.year));
+  if (opts?.month != null) params.set("month", String(opts.month));
+  const qs = params.toString();
+  return api.get<CashbackCategory[]>(`/cashback-categories${qs ? `?${qs}` : ""}`);
 }
 
 export function createCashbackCategory(input: {
   account_id: number;
   name: string;
+  year: number;
+  month: number;
+  percent: string;
   color?: string | null;
 }) {
   return api.post<CashbackCategory>("/cashback-categories", input);
@@ -42,7 +43,7 @@ export function createCashbackCategory(input: {
 
 export function updateCashbackCategory(
   id: number,
-  input: { name?: string; color?: string | null }
+  input: { name?: string; percent?: string; color?: string | null }
 ) {
   return api.patch<CashbackCategory>(`/cashback-categories/${id}`, input);
 }
@@ -51,22 +52,14 @@ export function deleteCashbackCategory(id: number) {
   return api.delete<void>(`/cashback-categories/${id}`);
 }
 
-export function fetchAccountCashbackRates(accountId: number, year: number, month: number) {
-  return api.get<AccountCashbackRate[]>(`/accounts/${accountId}/cashback-rates?year=${year}&month=${month}`);
-}
-
-export function upsertAccountCashbackRates(
-  accountId: number,
-  payload: { year: number; month: number; rates: { cashback_category_id: number; percent: string }[] }
-) {
-  return api.put<AccountCashbackRate[]>(`/accounts/${accountId}/cashback-rates`, payload);
-}
-
-export function copyAccountCashbackRates(
-  accountId: number,
-  payload: { from_year: number; from_month: number; to_year: number; to_month: number }
-) {
-  return api.post<AccountCashbackRate[]>(`/accounts/${accountId}/cashback-rates/copy`, payload);
+export function copyCashbackCategories(payload: {
+  account_id: number;
+  from_year: number;
+  from_month: number;
+  to_year: number;
+  to_month: number;
+}) {
+  return api.post<CashbackCategory[]>("/cashback-categories/copy", payload);
 }
 
 export function fetchCashbackReport(year: number, month: number, accountId?: number) {

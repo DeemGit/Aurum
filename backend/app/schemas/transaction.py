@@ -392,6 +392,9 @@ class CashbackCategoryRead(BaseModel):
     account_name: str | None = None
     name: str
     color: str | None = None
+    year: int
+    month: int
+    percent: Decimal
 
 
 class TransactionSplitRead(BaseModel):

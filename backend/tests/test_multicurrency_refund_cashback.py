@@ -220,7 +220,15 @@ async def test_merge_transfer_clears_cashback(client: AsyncClient, categories):
     salary = categories["Salary"]["id"]
 
     cb = await client.post(
-        "/cashback-categories", json={"account_id": a["id"], "name": "Travel", "color": "#112233"}
+        "/cashback-categories",
+        json={
+            "account_id": a["id"],
+            "name": "Travel",
+            "color": "#112233",
+            "year": 2026,
+            "month": 5,
+            "percent": "5",
+        },
     )
     assert cb.status_code == 201
     cb_id = cb.json()["id"]
@@ -863,31 +871,44 @@ async def test_import_link_candidates_income_without_hash(client: AsyncClient, c
     assert any(h["import_hash"] == digest for h in attached.json()["import_hashes"])
 
 
-async def test_cashback_rates_rejected_for_cash_account(client: AsyncClient):
+async def test_cashback_category_rejected_for_cash_account(client: AsyncClient):
     cash = (await client.post("/accounts", json={"name": "Cash", "type": "cash", "currency": "USD"})).json()
-    card = (await client.post("/accounts", json={"name": "Card", "type": "debit_card", "currency": "USD"})).json()
-    missing_account = await client.post("/cashback-categories", json={"name": "Food"})
+    missing_account = await client.post(
+        "/cashback-categories",
+        json={"name": "Food", "year": 2026, "month": 6, "percent": "5"},
+    )
     assert missing_account.status_code == 422
-    cat = (await client.post("/cashback-categories", json={"account_id": card["id"], "name": "Food"})).json()
-    resp = await client.put(
-        f"/accounts/{cash['id']}/cashback-rates",
-        json={"year": 2026, "month": 6, "rates": [{"cashback_category_id": cat["id"], "percent": "5"}]},
+    resp = await client.post(
+        "/cashback-categories",
+        json={"account_id": cash["id"], "name": "Food", "year": 2026, "month": 6, "percent": "5"},
     )
     assert resp.status_code == 400
 
 
-async def test_cashback_category_scoped_to_account(client: AsyncClient, categories):
+async def test_cashback_category_scoped_to_account_and_month(client: AsyncClient, categories):
     a = (await client.post("/accounts", json={"name": "A", "type": "debit_card", "currency": "USD"})).json()
     b = (await client.post("/accounts", json={"name": "B", "type": "debit_card", "currency": "USD"})).json()
     cat_a = (
-        await client.post("/cashback-categories", json={"account_id": a["id"], "name": "Travel"})
+        await client.post(
+            "/cashback-categories",
+            json={"account_id": a["id"], "name": "Travel", "year": 2026, "month": 7, "percent": "5"},
+        )
     ).json()
-    listed = await client.get("/cashback-categories", params={"account_id": a["id"]})
+    listed = await client.get(
+        "/cashback-categories", params={"account_id": a["id"], "year": 2026, "month": 7}
+    )
     assert listed.status_code == 200
     assert len(listed.json()) == 1
     assert listed.json()[0]["account_id"] == a["id"]
 
-    other = await client.get("/cashback-categories", params={"account_id": b["id"]})
+    other_month = await client.get(
+        "/cashback-categories", params={"account_id": a["id"], "year": 2026, "month": 8}
+    )
+    assert other_month.json() == []
+
+    other = await client.get(
+        "/cashback-categories", params={"account_id": b["id"], "year": 2026, "month": 7}
+    )
     assert other.json() == []
 
     groceries = categories["Groceries"]["id"]
@@ -904,32 +925,85 @@ async def test_cashback_category_scoped_to_account(client: AsyncClient, categori
     )
     assert wrong.status_code == 400
 
+    wrong_month = await client.post(
+        "/transactions",
+        json=_txn(
+            a["id"],
+            category_id=groceries,
+            amount="10.00",
+            date="2026-08-01",
+            description="wrong month cat",
+            cashback_category_id=cat_a["id"],
+        ),
+    )
+    assert wrong_month.status_code == 400
 
-async def test_delete_cashback_category_cascades_rates(client: AsyncClient):
-    """DELETE must succeed when monthly rates exist (ORM must not NULL the FK)."""
+
+async def test_delete_cashback_category_only_that_month(client: AsyncClient):
     account = (
         await client.post("/accounts", json={"name": "CB Card", "type": "debit_card", "currency": "USD"})
     ).json()
-    cat = (
-        await client.post("/cashback-categories", json={"account_id": account["id"], "name": "Fuel"})
+    nov = (
+        await client.post(
+            "/cashback-categories",
+            json={"account_id": account["id"], "name": "Fuel", "year": 2026, "month": 11, "percent": "5"},
+        )
     ).json()
-    rates = await client.put(
-        f"/accounts/{account['id']}/cashback-rates",
-        json={"year": 2026, "month": 11, "rates": [{"cashback_category_id": cat["id"], "percent": "5"}]},
-    )
-    assert rates.status_code == 200
-    assert len(rates.json()) == 1
+    dec = (
+        await client.post(
+            "/cashback-categories",
+            json={"account_id": account["id"], "name": "Fuel", "year": 2026, "month": 12, "percent": "7"},
+        )
+    ).json()
 
-    deleted = await client.delete(f"/cashback-categories/{cat['id']}")
+    deleted = await client.delete(f"/cashback-categories/{nov['id']}")
     assert deleted.status_code == 204
 
-    listed = await client.get("/cashback-categories", params={"account_id": account["id"]})
-    assert listed.json() == []
-    remaining_rates = await client.get(
-        f"/accounts/{account['id']}/cashback-rates", params={"year": 2026, "month": 11}
+    nov_list = await client.get(
+        "/cashback-categories", params={"account_id": account["id"], "year": 2026, "month": 11}
     )
-    assert remaining_rates.status_code == 200
-    assert remaining_rates.json() == []
+    assert nov_list.json() == []
+    dec_list = await client.get(
+        "/cashback-categories", params={"account_id": account["id"], "year": 2026, "month": 12}
+    )
+    assert len(dec_list.json()) == 1
+    assert dec_list.json()[0]["id"] == dec["id"]
+
+
+async def test_copy_cashback_categories_to_next_month(client: AsyncClient):
+    account = (
+        await client.post("/accounts", json={"name": "Copy Card", "type": "debit_card", "currency": "USD"})
+    ).json()
+    await client.post(
+        "/cashback-categories",
+        json={"account_id": account["id"], "name": "Fuel", "year": 2026, "month": 10, "percent": "5"},
+    )
+    await client.post(
+        "/cashback-categories",
+        json={"account_id": account["id"], "name": "Food", "year": 2026, "month": 10, "percent": "3"},
+    )
+    copied = await client.post(
+        "/cashback-categories/copy",
+        json={
+            "account_id": account["id"],
+            "from_year": 2026,
+            "from_month": 10,
+            "to_year": 2026,
+            "to_month": 11,
+        },
+    )
+    assert copied.status_code == 200
+    body = copied.json()
+    assert len(body) == 2
+    assert {row["name"] for row in body} == {"Fuel", "Food"}
+    assert all(row["month"] == 11 for row in body)
+    assert all(row["id"] for row in body)
+
+    oct_list = await client.get(
+        "/cashback-categories", params={"account_id": account["id"], "year": 2026, "month": 10}
+    )
+    assert len(oct_list.json()) == 2
+    assert {row["id"] for row in oct_list.json()}.isdisjoint({row["id"] for row in body})
 
 
 async def test_expense_cashback_auto_and_override(client: AsyncClient, categories):
@@ -949,13 +1023,11 @@ async def test_expense_cashback_auto_and_override(client: AsyncClient, categorie
     assert patched.status_code == 200
 
     cat = (
-        await client.post("/cashback-categories", json={"account_id": account["id"], "name": "Travel"})
+        await client.post(
+            "/cashback-categories",
+            json={"account_id": account["id"], "name": "Travel", "year": 2026, "month": 7, "percent": "5"},
+        )
     ).json()
-    rates = await client.put(
-        f"/accounts/{account['id']}/cashback-rates",
-        json={"year": 2026, "month": 7, "rates": [{"cashback_category_id": cat["id"], "percent": "5"}]},
-    )
-    assert rates.status_code == 200
 
     groceries = categories["Groceries"]["id"]
     auto = await client.post(
@@ -993,10 +1065,12 @@ async def test_expense_cashback_auto_and_override(client: AsyncClient, categorie
     assert money(report["expected_total"]) == Decimal("59.34")
 
     await client.patch(f"/accounts/{account['id']}", json={"cashback_rounding": "base_100"})
-    await client.put(
-        f"/accounts/{account['id']}/cashback-rates",
-        json={"year": 2026, "month": 8, "rates": [{"cashback_category_id": cat["id"], "percent": "6"}]},
-    )
+    cat_aug = (
+        await client.post(
+            "/cashback-categories",
+            json={"account_id": account["id"], "name": "Travel", "year": 2026, "month": 8, "percent": "6"},
+        )
+    ).json()
     base = await client.post(
         "/transactions",
         json=_txn(
@@ -1005,7 +1079,7 @@ async def test_expense_cashback_auto_and_override(client: AsyncClient, categorie
             amount="950.00",
             date="2026-08-01",
             description="base100",
-            cashback_category_id=cat["id"],
+            cashback_category_id=cat_aug["id"],
         ),
     )
     assert base.status_code == 201, base.text
@@ -1018,12 +1092,11 @@ async def test_expense_to_refund_clears_cashback_unless_sent(client: AsyncClient
         await client.post("/accounts", json={"name": "CB Card", "type": "debit_card", "currency": "RUB"})
     ).json()
     cat = (
-        await client.post("/cashback-categories", json={"account_id": account["id"], "name": "Shop"})
+        await client.post(
+            "/cashback-categories",
+            json={"account_id": account["id"], "name": "Shop", "year": 2026, "month": 9, "percent": "5"},
+        )
     ).json()
-    await client.put(
-        f"/accounts/{account['id']}/cashback-rates",
-        json={"year": 2026, "month": 9, "rates": [{"cashback_category_id": cat["id"], "percent": "5"}]},
-    )
     groceries = categories["Groceries"]["id"]
 
     purchase = await client.post(

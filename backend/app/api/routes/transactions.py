@@ -532,14 +532,15 @@ async def create_transaction(payload: TransactionCreate, session: AsyncSession =
             refund_amount=payload.amount,
             allocations=alloc_inputs,
         )
+    fields = payload.model_dump(exclude={"tag_ids", "splits", "refund_allocations"})
+    digest = fields.pop("import_hash", None)
     if payload.type in (TransactionType.EXPENSE, TransactionType.REFUND):
         await ensure_cashback_category_for_account(
             session,
             cashback_category_id=payload.cashback_category_id,
             account_id=payload.account_id,
+            tx_date=fields["date"],
         )
-    fields = payload.model_dump(exclude={"tag_ids", "splits", "refund_allocations"})
-    digest = fields.pop("import_hash", None)
     if payload.type == TransactionType.EXPENSE:
         fields["cashback_amount"] = await resolve_expense_cashback_amount(
             session,
@@ -628,6 +629,7 @@ async def bulk_create_transactions(
                 session,
                 cashback_category_id=item.cashback_category_id,
                 account_id=item.account_id,
+                tx_date=item.date,
             )
 
     hashes_by_account: dict[int, set[str]] = {}
@@ -789,10 +791,12 @@ async def update_transaction(
 
     await _ensure_category_matches_type(session, effective_category_id, effective_type)
     if effective_type in (TransactionType.EXPENSE, TransactionType.REFUND):
+        effective_tx_date = updates.get("date", transaction.date)
         await ensure_cashback_category_for_account(
             session,
             cashback_category_id=effective_cashback_category_id,
             account_id=effective_account_id,
+            tx_date=effective_tx_date,
         )
     violation = transfer_rule_violation(
         type=effective_type,
