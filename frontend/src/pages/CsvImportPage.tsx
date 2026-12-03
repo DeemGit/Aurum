@@ -40,7 +40,7 @@ import {
   type AmountFormat,
   type DateFormat,
 } from "@/lib/csv";
-import { formatCurrency, formatTransactionDate } from "@/lib/format";
+import { formatCurrency, formatOccurredAt, formatTransactionDate } from "@/lib/format";
 import { ApiError } from "@/api/client";
 import { useTranslation, type TranslationKey } from "@/lib/i18n";
 import type { TransactionInput } from "@/types";
@@ -1150,7 +1150,9 @@ export function CsvImportPage() {
                                 className="h-3.5 w-3.5 accent-text-primary"
                               />
                             </td>
-                            <td className="whitespace-nowrap px-3 py-1.5 text-text-secondary">{item.date}</td>
+                            <td className="whitespace-nowrap px-3 py-1.5 text-text-secondary">
+                              {item.occurred_at ? formatOccurredAt(item.occurred_at) : item.date}
+                            </td>
                             <td className="px-3 py-1.5 text-text-primary">
                               <span className="block">{item.description}</span>
                               <button
