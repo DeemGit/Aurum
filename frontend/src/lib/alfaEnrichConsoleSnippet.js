@@ -1,12 +1,14 @@
 (async()=>{
   const sleep=ms=>new Promise(r=>setTimeout(r,ms));
   const norm=s=>(s||"").replace(/[\s\u00a0\u202f\u205f\u2212–—−]/g,m=>m==="–"||m==="—"||m==="−"||m==="\u2212"?"-":"").replace(/₽/g,"").trim();
+  const log=(...a)=>console.log("Aurum:",...a);
   const root=(()=>{const el=document.evaluate("(//div[@data-date])[1]",document,null,XPathResult.FIRST_ORDERED_NODE_TYPE,null).singleNodeValue;return el&&el.parentElement&&el.parentElement.parentElement;})();
   if(!root){alert("Aurum: лента операций Альфа не найдена (div[data-date]).");return;}
   const cells=[...root.querySelectorAll('button[data-test-id="operation-cell"]')];
   if(!cells.length){alert("Aurum: нет видимых operation-cell.");return;}
+  log("старт,",cells.length,"операций");
   const overlay=document.createElement("div");
-  overlay.style.cssText="position:fixed;z-index:2147483647;right:16px;bottom:16px;padding:10px 14px;border-radius:8px;background:#111;color:#fff;font:13px/1.4 system-ui,sans-serif;box-shadow:0 4px 16px rgba(0,0,0,.35);max-width:280px;";
+  overlay.style.cssText="position:fixed;z-index:2147483647;right:16px;bottom:16px;padding:10px 14px;border-radius:8px;background:#111;color:#fff;font:13px/1.4 system-ui,sans-serif;box-shadow:0 4px 16px rgba(0,0,0,.35);max-width:320px;";
   overlay.textContent="Aurum: 0/"+cells.length;
   document.body.appendChild(overlay);
   const readPanel=()=>{
@@ -40,28 +42,32 @@
     const cell=cells[i];
     const title=(cell.querySelector('[data-test-id="title-text_content"]')?.textContent||"").trim();
     const amount=norm(cell.querySelector('[data-test-id="transaction-status"]')?.textContent||"");
-    overlay.textContent="Aurum: "+(i+1)+"/"+cells.length+(title?" — "+title.slice(0,40):"");
+    const label=(i+1)+"/"+cells.length+(title?" — "+title.slice(0,40):"");
+    overlay.textContent="Aurum: "+label;
+    log(label);
     cell.scrollIntoView({block:"nearest"});
     cell.click();
     const hhmm=await waitMatch(title,amount,8000);
-    if(hhmm){cell.setAttribute("data-operation-time",hhmm);ok++;}
-    else{miss++;}
+    if(hhmm){cell.setAttribute("data-operation-time",hhmm);ok++;log("  время",hhmm);}
+    else{miss++;log("  время не найдено (title/amount не совпали или таймаут)");}
     await sleep(80);
   }
   const html=root.outerHTML;
+  window.__aurumAlfaHtml=html;
   let copied=false;
-  // DevTools `copy()` works after async clicks; navigator.clipboard often loses user-activation.
   if(typeof copy==="function"){
-    try{copy(html);copied=true;}catch(_){}
+    try{copy(html);copied=true;}catch(e){log("copy() ошибка",e);}
   }
   if(!copied&&navigator.clipboard&&navigator.clipboard.writeText){
-    try{await navigator.clipboard.writeText(html);copied=true;}catch(_){}
+    try{await navigator.clipboard.writeText(html);copied=true;}catch(e){log("clipboard ошибка",e);}
   }
   if(copied){
     overlay.textContent="Aurum: готово — HTML в буфере ("+ok+" с временем"+(miss?", "+miss+" без":"")+")";
+    log("готово: HTML в буфере,",html.length,"символов; ok="+ok,"miss="+miss);
+    log("если буфер пуст: copy(__aurumAlfaHtml)");
   }else{
-    overlay.textContent="Aurum: HTML в console — раскройте строку → Copy string contents ("+ok+"/"+cells.length+")";
-    console.log(html);
+    overlay.textContent="Aurum: выполните в консоли: copy(__aurumAlfaHtml)";
+    log("clipboard недоступен. Выполните: copy(__aurumAlfaHtml)");
   }
-  setTimeout(()=>overlay.remove(),8000);
+  setTimeout(()=>overlay.remove(),12000);
 })();
