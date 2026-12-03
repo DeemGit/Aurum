@@ -48,13 +48,20 @@
     else{miss++;}
     await sleep(80);
   }
-  try{
-    await navigator.clipboard.writeText(root.outerHTML);
-    overlay.textContent="Aurum: готово — HTML в буфере ("+ok+" с временем"+(miss?", "+miss+" без":"")+")";
-  }catch(e){
-    overlay.textContent="Aurum: HTML обогащён, но clipboard недоступен. Скопируйте вручную.";
-    console.warn(e);
-    console.log(root.outerHTML);
+  const html=root.outerHTML;
+  let copied=false;
+  // DevTools `copy()` works after async clicks; navigator.clipboard often loses user-activation.
+  if(typeof copy==="function"){
+    try{copy(html);copied=true;}catch(_){}
   }
-  setTimeout(()=>overlay.remove(),6000);
+  if(!copied&&navigator.clipboard&&navigator.clipboard.writeText){
+    try{await navigator.clipboard.writeText(html);copied=true;}catch(_){}
+  }
+  if(copied){
+    overlay.textContent="Aurum: готово — HTML в буфере ("+ok+" с временем"+(miss?", "+miss+" без":"")+")";
+  }else{
+    overlay.textContent="Aurum: HTML в console — раскройте строку → Copy string contents ("+ok+"/"+cells.length+")";
+    console.log(html);
+  }
+  setTimeout(()=>overlay.remove(),8000);
 })();
