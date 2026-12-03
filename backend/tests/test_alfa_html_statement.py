@@ -6,6 +6,7 @@ from app.services.alfa_html_statement import (
     convert_alfa_html_to_csv,
     parse_alfa_html,
     parse_data_date,
+    parse_operation_time_attr,
     parse_section_date,
 )
 
@@ -160,3 +161,72 @@ def test_parse_alfa_html_skips_declined_operations():
     assert ops[0].merchant == "Детский мир"
     assert ops[0].amount == "1622.40"
     assert all("отклонена" not in (op.comment or "").casefold() for op in ops)
+
+
+def test_parse_operation_time_attr():
+    assert parse_operation_time_attr("23:21") == (23, 21, 0)
+    assert parse_operation_time_attr("8:05") == (8, 5, 0)
+    assert parse_operation_time_attr("08:05:09") == (8, 5, 9)
+    assert parse_operation_time_attr("") is None
+    assert parse_operation_time_attr("25:00") is None
+    assert parse_operation_time_attr("12:60") is None
+
+
+def test_data_operation_time_uses_real_clock():
+    html = """
+    <section data-test-id="operations-history">
+      <div data-date="2026-12-01T23:21:51.408+0300">
+        <button data-test-id="operation-cell" data-operation-time="23:21">
+          <div data-test-id="title-text_content">Перевод</div>
+          <span data-test-id="transaction-category-name">Между своими счетами</span>
+          <div data-test-id="transaction-status">-<span>500<span>,00 ₽</span></span></div>
+        </button>
+        <button data-test-id="operation-cell" data-operation-time="15:40">
+          <div data-test-id="title-text_content">Face Fit</div>
+          <span data-test-id="transaction-category-name">Красота</span>
+          <div data-test-id="transaction-status">-<span>15800<span>,00 ₽</span></span></div>
+        </button>
+        <button data-test-id="operation-cell">
+          <div data-test-id="title-text_content">Cafe</div>
+          <span data-test-id="transaction-category-name">Кафе</span>
+          <div data-test-id="transaction-status">-<span>100<span>,00 ₽</span></span></div>
+        </button>
+      </div>
+    </section>
+    """
+    ops = parse_alfa_html(html, today=TODAY)
+    assert len(ops) == 3
+    assert ops[0].operation_date == "01.12.2026 23:21:00"
+    assert ops[1].operation_date == "01.12.2026 15:40:00"
+    # Unstamped row still gets synthetic midnight ordinal.
+    assert ops[2].operation_date == "01.12.2026 00:00:00"
+
+
+def test_data_operation_time_same_minute_bumps_seconds():
+    html = """
+    <section data-test-id="operations-history">
+      <div data-date="2026-12-01T23:21:51.408+0300">
+        <button data-test-id="operation-cell" data-operation-time="23:21">
+          <div data-test-id="title-text_content">A</div>
+          <span data-test-id="transaction-category-name">Кафе</span>
+          <div data-test-id="transaction-status">-<span>100<span>,00 ₽</span></span></div>
+        </button>
+        <button data-test-id="operation-cell" data-operation-time="23:21">
+          <div data-test-id="title-text_content">B</div>
+          <span data-test-id="transaction-category-name">Кафе</span>
+          <div data-test-id="transaction-status">-<span>200<span>,00 ₽</span></span></div>
+        </button>
+        <button data-test-id="operation-cell" data-operation-time="23:21:05">
+          <div data-test-id="title-text_content">C</div>
+          <span data-test-id="transaction-category-name">Кафе</span>
+          <div data-test-id="transaction-status">-<span>300<span>,00 ₽</span></span></div>
+        </button>
+      </div>
+    </section>
+    """
+    ops = parse_alfa_html(html, today=TODAY)
+    assert [op.operation_date for op in ops] == [
+        "01.12.2026 23:21:00",
+        "01.12.2026 23:21:01",
+        "01.12.2026 23:21:05",
+    ]

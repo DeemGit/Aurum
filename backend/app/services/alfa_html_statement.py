@@ -60,11 +60,14 @@ _AMOUNT_RE = re.compile(
 _ISO_DATE_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})")
 
 
+_TIME_ATTR_RE = re.compile(r"^(\d{1,2}):(\d{2})(?::(\d{2}))?$")
+
+
 @dataclass
 class AlfaOperation:
-    # Synthetic wall-clock within the day (00:00:00, 00:00:01, …) so same-day
-    # rows with identical merchant/amount get distinct import_hash digests —
-    # Alfa HTML has no per-operation time.
+    # Wall-clock within the day. Prefer data-operation-time from the enrich
+    # console snippet; otherwise synthetic 00:00:00, 00:00:01, … so same-day
+    # rows with identical merchant/amount get distinct import_hash digests.
     operation_date: str  # DD.MM.YYYY HH:MM:SS
     amount: str  # absolute, dot-decimal
     direction: str  # Списание | Пополнение
@@ -213,6 +216,24 @@ def _format_datetime(day: date, second_of_day: int) -> str:
     return f"{_format_date(day)} {hh:02d}:{mm:02d}:{ss:02d}"
 
 
+def _format_clock(day: date, hour: int, minute: int, second: int) -> str:
+    return f"{_format_date(day)} {hour:02d}:{minute:02d}:{second:02d}"
+
+
+def parse_operation_time_attr(raw: str) -> tuple[int, int, int] | None:
+    """Parse ``data-operation-time="HH:MM"`` / ``HH:MM:SS`` into (h, m, s)."""
+    text = (raw or "").strip()
+    match = _TIME_ATTR_RE.match(text)
+    if not match:
+        return None
+    hour = int(match.group(1))
+    minute = int(match.group(2))
+    second = int(match.group(3) or 0)
+    if hour > 23 or minute > 59 or second > 59:
+        return None
+    return hour, minute, second
+
+
 def _parse_signed_amount(raw: str) -> tuple[str, str] | None:
     """Return (absolute_dot_decimal, Списание|Пополнение) or None."""
     cleaned = (
@@ -267,7 +288,13 @@ def _extract_bonus(cell: _Node) -> str:
     return text
 
 
-def _extract_operation(cell: _Node, day: date, *, second_of_day: int) -> AlfaOperation | None:
+def _extract_operation(
+    cell: _Node,
+    day: date,
+    *,
+    second_of_day: int,
+    operation_date: str | None = None,
+) -> AlfaOperation | None:
     titles = _find_descendants(cell, test_id="title-text_content")
     merchant = _all_text(titles[0]).strip() if titles else ""
     if not merchant:
@@ -292,7 +319,7 @@ def _extract_operation(cell: _Node, day: date, *, second_of_day: int) -> AlfaOpe
         return None
 
     return AlfaOperation(
-        operation_date=_format_datetime(day, second_of_day),
+        operation_date=operation_date or _format_datetime(day, second_of_day),
         amount=amount,
         direction=direction,
         merchant=merchant,
@@ -330,6 +357,8 @@ def parse_alfa_html(html: str, *, today: date) -> list[AlfaOperation]:
     current_day: date | None = None
     # Per-day ordinal → synthetic seconds so identical same-day rows stay unique.
     day_seconds: dict[date, int] = {}
+    # Per-day minute key → next free second when several ops share HH:MM.
+    day_minute_seconds: dict[tuple[date, int, int], int] = {}
     operations: list[AlfaOperation] = []
 
     for node in _walk(builder.root):
@@ -353,10 +382,33 @@ def parse_alfa_html(html: str, *, today: date) -> list[AlfaOperation]:
             continue
         if current_day is None:
             continue
+
+        stamped = parse_operation_time_attr(node.attrs.get("data-operation-time", ""))
+        operation_date: str | None = None
+        if stamped is not None:
+            hour, minute, base_second = stamped
+            minute_key = (current_day, hour, minute)
+            # Collisions within the same minute bump seconds for import_hash uniqueness.
+            next_second = max(day_minute_seconds.get(minute_key, base_second), base_second)
+            if next_second > 59:
+                # Minute full — fall through to synthetic ordinal for this row.
+                stamped = None
+            else:
+                operation_date = _format_clock(current_day, hour, minute, next_second)
+                day_minute_seconds[minute_key] = next_second + 1
+
         second = day_seconds.get(current_day, 0)
-        op = _extract_operation(node, current_day, second_of_day=second)
+        op = _extract_operation(
+            node,
+            current_day,
+            second_of_day=second,
+            operation_date=operation_date,
+        )
         if op is not None:
-            day_seconds[current_day] = second + 1
+            # Advance synthetic counter only when we did not use a real stamp,
+            # so unstamped rows stay contiguous from midnight.
+            if stamped is None:
+                day_seconds[current_day] = second + 1
             operations.append(op)
 
     return operations

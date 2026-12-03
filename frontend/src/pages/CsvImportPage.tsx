@@ -14,6 +14,7 @@ import {
   useTransactionsForDuplicateCheck,
 } from "@/hooks/useTransactions";
 import { convertAlfaHtmlStatement, convertGpbHtmlStatement } from "@/api/transactions";
+import { ALFA_ENRICH_CONSOLE_SNIPPET } from "@/lib/alfaEnrichConsoleSnippet";
 import { translateCategoryName } from "@/lib/categoryLabels";
 import {
   BANK_PRESETS,
@@ -588,9 +589,7 @@ export function CsvImportPage() {
 
   async function handleCopyConsoleSnippet(source: "gpb" | "alfa") {
     const snippet =
-      source === "gpb"
-        ? t("transactions.import.gpbConsoleSnippet")
-        : t("transactions.import.alfaConsoleSnippet");
+      source === "gpb" ? t("transactions.import.gpbConsoleSnippet") : ALFA_ENRICH_CONSOLE_SNIPPET;
     try {
       await navigator.clipboard.writeText(snippet);
       setCopiedSource(source);
