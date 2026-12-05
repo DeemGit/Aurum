@@ -63,8 +63,8 @@ def test_convert_csv_has_tbank_detectable_headers():
     assert "Перевод•Т-Банк" in first_data
 
 
-def test_parse_gpb_html_skips_cancelled_operations():
-    """Bank UI marks cancelled transfers with subtitle «Операция отменена»
+def test_parse_gpb_html_skips_cancelled_and_failed_operations():
+    """Bank UI marks dead ops with «Операция отменена» / «Операция не выполнена»
     — they must never enter the import preview CSV."""
     html = """
     <div>
@@ -77,6 +77,16 @@ def test_parse_gpb_html_skips_cancelled_operations():
             <span aria-hidden="true"><p direction="debit">–9 366,18 ₽</p></span>
           </p>
           <p>Операция отменена</p>
+        </div>
+      </div>
+      <div>
+        <div data-testid="swipe-cell-wrapper"><div>14:12</div></div>
+        <div data-testid="historyCell" tabindex="0">
+          <p title="ARTS-MUSEUM.RU">ARTS-MUSEUM.RU</p>
+          <p><span>additional</span>
+            <span aria-hidden="true"><p direction="debit">–1 300 ₽</p></span>
+          </p>
+          <p>Операция не выполнена</p>
         </div>
       </div>
       <div>
@@ -94,4 +104,6 @@ def test_parse_gpb_html_skips_cancelled_operations():
     ops = parse_gpb_html(html, today=TODAY)
     assert [op.description for op in ops] == ["OZON"]
     assert "Операция отменена" not in [op.category for op in ops]
+    assert "Операция не выполнена" not in [op.category for op in ops]
     assert "Перевод со счета" not in [op.description for op in ops]
+    assert "ARTS-MUSEUM.RU" not in [op.description for op in ops]
