@@ -29,10 +29,92 @@ async def test_bulk_create_transactions(client: AsyncClient, account_id, categor
         },
     )
     assert resp.status_code == 201
-    assert resp.json()["created"] == 2
+    body = resp.json()
+    assert body["created"] == 2
+    assert body["import_log_id"] is not None
 
     listed = await client.get("/transactions", params={"year": 2026, "month": 1})
     assert listed.json()["total"] == 2
+
+
+async def test_transfer_suggestions_import_log_and_all(client: AsyncClient, categories):
+    """Opposite legs on different accounts (±2d) → one suggestion; gone after merge."""
+    a = (await client.post("/accounts", json={"name": "SugA", "type": "checking", "currency": "USD"})).json()
+    b = (await client.post("/accounts", json={"name": "SugB", "type": "checking", "currency": "USD"})).json()
+    groceries = categories["Groceries"]["id"]
+    salary = categories["Salary"]["id"]
+
+    bulk = await client.post(
+        "/transactions/bulk",
+        json={
+            "source": "csv",
+            "items": [
+                _txn(
+                    a["id"],
+                    category_id=groceries,
+                    amount="40.00",
+                    date="2026-06-10",
+                    description="move out import",
+                    import_hash="a" * 64,
+                ),
+            ],
+        },
+    )
+    assert bulk.status_code == 201
+    import_log_id = bulk.json()["import_log_id"]
+    assert import_log_id is not None
+
+    income = await client.post(
+        "/transactions",
+        json=_txn(
+            b["id"],
+            type="income",
+            category_id=salary,
+            amount="40.00",
+            date="2026-06-10",
+            description="move in manual",
+        ),
+    )
+    assert income.status_code == 201
+
+    by_log = await client.get(
+        "/transactions/transfer-suggestions",
+        params={"scope": "import_log", "import_log_id": import_log_id},
+    )
+    assert by_log.status_code == 200
+    suggestions = by_log.json()["suggestions"]
+    assert len(suggestions) == 1
+    assert suggestions[0]["left"]["type"] == "expense"
+    assert suggestions[0]["right"]["type"] == "income"
+    assert suggestions[0]["left"]["amount"] == "40.00"
+    assert by_log.json()["import_log_id"] == import_log_id
+
+    # Latest import_log (no id) resolves the same batch.
+    latest = await client.get("/transactions/transfer-suggestions", params={"scope": "import_log"})
+    assert latest.status_code == 200
+    assert latest.json()["import_log_id"] == import_log_id
+    assert len(latest.json()["suggestions"]) == 1
+
+    all_scope = await client.get("/transactions/transfer-suggestions", params={"scope": "all"})
+    assert all_scope.status_code == 200
+    assert len(all_scope.json()["suggestions"]) >= 1
+    assert all_scope.json()["import_log_id"] is None
+
+    merged = await client.post(
+        "/transactions/merge-transfer",
+        json={
+            "source_transaction_id": suggestions[0]["left"]["id"],
+            "destination_transaction_id": suggestions[0]["right"]["id"],
+        },
+    )
+    assert merged.status_code == 201
+
+    after = await client.get(
+        "/transactions/transfer-suggestions",
+        params={"scope": "import_log", "import_log_id": import_log_id},
+    )
+    assert after.status_code == 200
+    assert after.json()["suggestions"] == []
 
 
 async def test_bulk_create_assigns_import_log_only_to_new_rows(client: AsyncClient, account_id, categories):
@@ -57,11 +139,12 @@ async def test_bulk_create_assigns_import_log_only_to_new_rows(client: AsyncClie
     )
     assert first.status_code == 201
     assert first.json()["created"] == 1
+    assert first.json()["import_log_id"] is not None
+    import_id_a = first.json()["import_log_id"]
 
     listed = await client.get("/transactions", params={"search": "import batch a"})
     row_a = listed.json()["items"][0]
-    assert row_a["import_log_id"] is not None
-    import_id_a = row_a["import_log_id"]
+    assert row_a["import_log_id"] == import_id_a
 
     # Duplicate hash → skip; existing row must keep the same import_log_id.
     second = await client.post(

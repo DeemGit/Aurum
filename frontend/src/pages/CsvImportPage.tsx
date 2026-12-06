@@ -13,7 +13,11 @@ import {
   useImportLinkCandidates,
   useTransactionsForDuplicateCheck,
 } from "@/hooks/useTransactions";
-import { convertAlfaHtmlStatement, convertGpbHtmlStatement } from "@/api/transactions";
+import {
+  convertAlfaHtmlStatement,
+  convertGpbHtmlStatement,
+  fetchTransferSuggestions,
+} from "@/api/transactions";
 import { ALFA_ENRICH_CONSOLE_SNIPPET } from "@/lib/alfaEnrichConsoleSnippet";
 import { translateCategoryName } from "@/lib/categoryLabels";
 import {
@@ -154,6 +158,8 @@ export function CsvImportPage() {
   const [parseError, setParseError] = useState<string | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
   const [createdCount, setCreatedCount] = useState<number | null>(null);
+  const [createdImportLogId, setCreatedImportLogId] = useState<number | null>(null);
+  const [possibleTransferCount, setPossibleTransferCount] = useState<number | null>(null);
   const [gpbHtml, setGpbHtml] = useState("");
   const [alfaHtml, setAlfaHtml] = useState("");
   const [htmlToday, setHtmlToday] = useState(todayLocalIso);
@@ -671,10 +677,23 @@ export function CsvImportPage() {
       }
       if (withHashes.length === 0) {
         setCreatedCount(0);
+        setCreatedImportLogId(null);
+        setPossibleTransferCount(null);
         return;
       }
       const result = await bulkCreate.mutateAsync({ items: withHashes, source: uploadSource });
       setCreatedCount(result.created);
+      setCreatedImportLogId(result.import_log_id);
+      if (result.import_log_id != null) {
+        try {
+          const suggestions = await fetchTransferSuggestions("import_log", result.import_log_id);
+          setPossibleTransferCount(suggestions.suggestions.length);
+        } catch {
+          setPossibleTransferCount(null);
+        }
+      } else {
+        setPossibleTransferCount(null);
+      }
     } catch (error) {
       setImportError(error instanceof ApiError ? error.message : t("transactions.import.importError"));
     }
@@ -1090,6 +1109,24 @@ export function CsvImportPage() {
             {createdCount !== null ? (
               <div className="space-y-3">
                 <p className="text-sm text-success">{t("transactions.import.importSuccess", { count: createdCount })}</p>
+                {possibleTransferCount != null && possibleTransferCount > 0 && createdImportLogId != null && (
+                  <div className="space-y-2 rounded-lg border border-border bg-surface-2 p-3">
+                    <p className="text-sm text-text-secondary">
+                      {t("transactions.import.possibleTransfersFound", { count: possibleTransferCount })}
+                    </p>
+                    <Button
+                      variant="secondary"
+                      className="w-full sm:w-auto"
+                      onClick={() =>
+                        navigate(
+                          `/transactions/possible-transfers?scope=import_log&import_log_id=${createdImportLogId}`,
+                        )
+                      }
+                    >
+                      {t("transactions.possibleTransfers.button")}
+                    </Button>
+                  </div>
+                )}
                 <Button onClick={() => navigate("/transactions")}>{t("transactions.import.goToTransactions")}</Button>
               </div>
             ) : (

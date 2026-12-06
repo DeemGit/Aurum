@@ -39,6 +39,8 @@ from app.schemas.transaction import (
     TransferMatchResponse,
     TransferMatchCandidate,
     TransferMergeRequest,
+    TransferSuggestionItem,
+    TransferSuggestionResponse,
     cashback_rule_violation,
     normalize_occurred_at,
     refund_rule_violation,
@@ -60,6 +62,7 @@ from app.services.transaction_domain import (
     delete_transaction_with_merge_restore,
     ensure_refund_allocations,
     ensure_refund_target,
+    collect_transfer_suggestions,
     find_transfer_match_candidates,
     merge_into_transfer,
     remaining_refundable_for_expense,
@@ -437,6 +440,57 @@ async def list_import_link_candidates(
     return ranked[:20]
 
 
+@router.get("/transfer-suggestions", response_model=TransferSuggestionResponse)
+async def list_transfer_suggestions(
+    scope: Literal["import_log", "all"] = Query(...),
+    import_log_id: int | None = Query(default=None),
+    session: AsyncSession = Depends(get_session),
+) -> TransferSuggestionResponse:
+    """Possible expense↔income merges — same rules as the transaction card.
+
+    scope=import_log: seed from one ImportLog (explicit id, or the latest).
+    scope=all: seed from every expense/income row.
+    """
+    resolved_log_id: int | None = None
+    if scope == "import_log":
+        if import_log_id is not None:
+            log = await session.get(ImportLog, import_log_id)
+            if log is None:
+                raise HTTPException(status_code=404, detail="Import log not found")
+            resolved_log_id = log.id
+        else:
+            latest = (
+                await session.execute(select(ImportLog).order_by(ImportLog.id.desc()).limit(1))
+            ).scalar_one_or_none()
+            if latest is None:
+                return TransferSuggestionResponse(suggestions=[], import_log_id=None)
+            resolved_log_id = latest.id
+        seed_stmt = (
+            select(Transaction)
+            .options(*_EAGER)
+            .where(
+                Transaction.import_log_id == resolved_log_id,
+                Transaction.type.in_((TransactionType.EXPENSE, TransactionType.INCOME)),
+            )
+        )
+    else:
+        seed_stmt = (
+            select(Transaction)
+            .options(*_EAGER)
+            .where(Transaction.type.in_((TransactionType.EXPENSE, TransactionType.INCOME)))
+        )
+
+    seeds = list((await session.execute(seed_stmt)).scalars().all())
+    pairs = await collect_transfer_suggestions(session, seeds, eager_options=_EAGER)
+    return TransferSuggestionResponse(
+        suggestions=[
+            TransferSuggestionItem(left=left, right=right, delta_seconds=delta)
+            for left, right, delta in pairs
+        ],
+        import_log_id=resolved_log_id,
+    )
+
+
 @router.get("/{transaction_id}/transfer-matches", response_model=TransferMatchResponse)
 async def list_transfer_matches(
     transaction_id: int, session: AsyncSession = Depends(get_session)
@@ -651,6 +705,7 @@ async def bulk_create_transactions(
     transactions = []
     skipped = 0
     hashes_backfilled = 0
+    created_import_log_id: int | None = None
     seen_in_batch: set[tuple[int, str]] = set()
     for index, item in enumerate(payload.items):
         if item.import_hash:
@@ -729,6 +784,7 @@ async def bulk_create_transactions(
             )
             session.add(import_log)
             await session.flush()
+            created_import_log_id = import_log.id
             for transaction in transactions:
                 transaction.import_log_id = import_log.id
             session.add_all(transactions)
@@ -743,6 +799,7 @@ async def bulk_create_transactions(
         created=len(transactions),
         skipped_duplicates=skipped,
         hashes_backfilled=hashes_backfilled,
+        import_log_id=created_import_log_id,
     )
 
 

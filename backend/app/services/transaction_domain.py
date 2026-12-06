@@ -203,6 +203,34 @@ async def find_transfer_match_candidates(
     return ranked
 
 
+async def collect_transfer_suggestions(
+    session: AsyncSession,
+    seeds: list[Transaction],
+    *,
+    eager_options: tuple,
+) -> list[tuple[Transaction, Transaction, int]]:
+    """Build undirected expense↔income pairs from seed txs (same rules as the card).
+
+    Each pair appears once even when both legs are seeds; keeps the smallest
+    delta_seconds when duplicates collide.
+    """
+    best: dict[frozenset[int], tuple[Transaction, Transaction, int]] = {}
+    for seed in seeds:
+        if seed.type not in (TransactionType.INCOME, TransactionType.EXPENSE):
+            continue
+        ranked = await find_transfer_match_candidates(session, seed, eager_options=eager_options)
+        for candidate, delta in ranked:
+            key = frozenset({seed.id, candidate.id})
+            if seed.type == TransactionType.EXPENSE:
+                left, right = seed, candidate
+            else:
+                left, right = candidate, seed
+            prev = best.get(key)
+            if prev is None or delta < prev[2]:
+                best[key] = (left, right, delta)
+    return sorted(best.values(), key=lambda item: (item[2], item[0].id, item[1].id))
+
+
 def _serialize_leg(tx: Transaction) -> dict:
     """JSON-serializable snapshot of a leg for transfer_merge_archives."""
     return {

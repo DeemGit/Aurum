@@ -7,11 +7,13 @@ import {
   fetchAllTransactionsInRange,
   fetchImportLinkCandidates,
   fetchTransferMatches,
+  fetchTransferSuggestions,
   fetchTransactions,
   fetchTransactionYears,
   mergeTransfer,
   updateTransaction,
   type TransactionFilters,
+  type TransferSuggestionScope,
 } from "@/api/transactions";
 import type { TransactionInput } from "@/types";
 
@@ -25,6 +27,8 @@ function useInvalidateAfterTransactionChange() {
     // is exactly the case the duplicate check exists to catch.
     queryClient.invalidateQueries({ queryKey: ["transactions-duplicate-check"] });
     queryClient.invalidateQueries({ queryKey: ["transaction-years"] });
+    queryClient.invalidateQueries({ queryKey: ["transfer-suggestions"] });
+    queryClient.invalidateQueries({ queryKey: ["transfer-matches"] });
     queryClient.invalidateQueries({ queryKey: ["dashboard-summary"] });
     queryClient.invalidateQueries({ queryKey: ["net-worth-summary"] });
     queryClient.invalidateQueries({ queryKey: ["category-spending-report"] });
@@ -104,6 +108,18 @@ export function useTransferMatches(transactionId: number | null) {
     queryKey: ["transfer-matches", transactionId],
     queryFn: () => fetchTransferMatches(transactionId!),
     enabled: transactionId !== null,
+  });
+}
+
+export function useTransferSuggestions(
+  scope: TransferSuggestionScope,
+  importLogId?: number | null,
+  enabled = true,
+) {
+  return useQuery({
+    queryKey: ["transfer-suggestions", scope, importLogId ?? null],
+    queryFn: () => fetchTransferSuggestions(scope, importLogId),
+    enabled,
   });
 }
 

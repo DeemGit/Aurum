@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { FileUp, Plus, Search, X } from "lucide-react";
+import { ArrowLeftRight, FileUp, Plus, Search, X } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
 import { Input, Select } from "@/components/ui/Input";
@@ -244,14 +244,32 @@ export function TransactionsPage() {
             />
           )}
         </div>
-        <div className="flex gap-2">
-          <Link to="/transactions/import" className="flex-1 sm:flex-none">
+        <div className="flex flex-wrap gap-2">
+          <Link to="/transactions/import" className="min-w-[calc(50%-0.25rem)] flex-1 sm:min-w-0 sm:flex-none">
             <Button variant="secondary" className="w-full sm:w-auto">
               <FileUp size={16} />
               {t("transactions.importButton")}
             </Button>
           </Link>
-          <Button onClick={openCreateModal} className="flex-1 sm:w-auto">
+          <Link
+            to="/transactions/possible-transfers?scope=import_log"
+            className="min-w-[calc(50%-0.25rem)] flex-1 sm:min-w-0 sm:flex-none"
+          >
+            <Button variant="secondary" className="w-full sm:w-auto">
+              <ArrowLeftRight size={16} />
+              {t("transactions.possibleTransfers.button")}
+            </Button>
+          </Link>
+          <Link
+            to="/transactions/possible-transfers?scope=all"
+            className="min-w-[calc(50%-0.25rem)] flex-1 sm:min-w-0 sm:flex-none"
+          >
+            <Button variant="secondary" className="w-full sm:w-auto">
+              <ArrowLeftRight size={16} />
+              {t("transactions.possibleTransfers.allButton")}
+            </Button>
+          </Link>
+          <Button onClick={openCreateModal} className="min-w-[calc(50%-0.25rem)] flex-1 sm:min-w-0 sm:w-auto">
             <Plus size={16} />
             {t("transactions.addButton")}
           </Button>

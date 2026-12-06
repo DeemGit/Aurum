@@ -505,6 +505,8 @@ class TransactionBulkCreateResult(BaseModel):
     skipped_duplicates: int = 0
     # Rows matched to an existing tx that had no fingerprint yet — hash attached, no insert.
     hashes_backfilled: int = 0
+    # ImportLog id when this bulk call inserted at least one new row; else null.
+    import_log_id: int | None = None
 
 
 class TransferMatchCandidate(BaseModel):
@@ -514,6 +516,19 @@ class TransferMatchCandidate(BaseModel):
 
 class TransferMatchResponse(BaseModel):
     candidates: list[TransferMatchCandidate]
+
+
+class TransferSuggestionItem(BaseModel):
+    """One undirected expense↔income pair ready for merge-transfer."""
+
+    left: TransactionRead  # expense
+    right: TransactionRead  # income
+    delta_seconds: int
+
+
+class TransferSuggestionResponse(BaseModel):
+    suggestions: list[TransferSuggestionItem]
+    import_log_id: int | None = None
 
 
 class TransferMergeRequest(BaseModel):

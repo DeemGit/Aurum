@@ -82,10 +82,37 @@ export function createTransaction(input: TransactionInput) {
  * whole request on a bad row; rows whose import_hash already exists are skipped.
  * `source` labels the ImportLog created for newly inserted rows. */
 export function bulkCreateTransactions(items: TransactionInput[], source: string) {
-  return api.post<{ created: number; skipped_duplicates: number; hashes_backfilled: number }>(
-    "/transactions/bulk",
-    { items, source },
-  );
+  return api.post<{
+    created: number;
+    skipped_duplicates: number;
+    hashes_backfilled: number;
+    import_log_id: number | null;
+  }>("/transactions/bulk", { items, source });
+}
+
+export type TransferSuggestionScope = "import_log" | "all";
+
+export interface TransferSuggestionItem {
+  left: Transaction;
+  right: Transaction;
+  delta_seconds: number;
+}
+
+export interface TransferSuggestionResponse {
+  suggestions: TransferSuggestionItem[];
+  import_log_id: number | null;
+}
+
+/** Possible expense↔income merges — same rules as the transaction card. */
+export function fetchTransferSuggestions(
+  scope: TransferSuggestionScope,
+  importLogId?: number | null,
+) {
+  const qs = new URLSearchParams({ scope });
+  if (scope === "import_log" && importLogId != null) {
+    qs.set("import_log_id", String(importLogId));
+  }
+  return api.get<TransferSuggestionResponse>(`/transactions/transfer-suggestions?${qs.toString()}`);
 }
 
 /** Gazprombank HTML history paste → CSV for the import wizard. */
