@@ -441,6 +441,10 @@ const ru = {
   "settings.themeLight": "Светлая",
   "settings.themeDark": "Тёмная",
   "settings.themeSystem": "Системная",
+  "settings.navMenu": "Меню",
+  "settings.navMenuHint": "Перетащите пункты, чтобы изменить порядок. Снимите флажок, чтобы временно скрыть пункт из бокового меню.",
+  "settings.navVisible": "Показывать",
+  "settings.navDragHandle": "Перетащить",
   "settings.currency": "Основная валюта",
   "settings.currencyHint":
     "Меняет только отображение сумм — уже введённые значения не пересчитываются и не конвертируются.",
@@ -1140,6 +1144,10 @@ const en: Record<keyof typeof ru, string> = {
   "settings.themeLight": "Light",
   "settings.themeDark": "Dark",
   "settings.themeSystem": "System",
+  "settings.navMenu": "Menu",
+  "settings.navMenuHint": "Drag items to change order. Uncheck to temporarily hide an item from the sidebar.",
+  "settings.navVisible": "Show",
+  "settings.navDragHandle": "Drag to reorder",
   "settings.currency": "Primary currency",
   "settings.currencyHint":
     "Only changes how amounts are displayed — values you've already entered aren't recalculated or converted.",
