@@ -1,11 +1,12 @@
-FROM node:22-alpine AS build
+# Pinned patch tags — bump together with other base images when updating.
+FROM node:22.23.5-alpine AS build
 WORKDIR /app
 COPY package.json ./
 RUN npm install
 COPY . .
 RUN npm run build
 
-FROM nginx:1.27-alpine
+FROM nginx:1.30.8-alpine
 # openssl generates the htpasswd hash for optional basic auth — see
 # docker-entrypoint.d/20-basic-auth.sh.
 RUN apk add --no-cache openssl

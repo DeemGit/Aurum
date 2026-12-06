@@ -1,6 +1,8 @@
 services:
   db:
-    image: postgres:16-alpine
+    # Pinned patch tag — bump together with other base images when updating.
+    image: postgres:16.16-alpine
+    pull_policy: missing
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${AURUM_POSTGRES_USER:-aurum}

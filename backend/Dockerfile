@@ -1,4 +1,5 @@
-FROM python:3.12-slim
+# Pinned patch tag — bump together with other base images when updating.
+FROM python:3.12.16-slim
 
 WORKDIR /app
 

@@ -22,7 +22,9 @@
 #       certificate.
 services:
   caddy:
-    image: caddy:2-alpine
+    # Pinned patch tag — bump together with other base images when updating.
+    image: caddy:2.11.9-alpine
+    pull_policy: missing
     restart: unless-stopped
     ports:
       - "80:80"
